@@ -1,0 +1,10 @@
+{
+  "name": "Heatmap",
+  "description": "{description}",
+  "id": "heatmap",
+  "version": "0.12",
+  "author": "@nonPlugins",
+  "app_version": ">=13.1.1",
+  "sdk_version": ">=1.4.5.3",
+  "icon": "nonPlugins/4"
+}

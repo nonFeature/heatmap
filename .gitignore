@@ -1,0 +1,26 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[codz]
+*$py.class
+
+# Virtualenv
+.venv/
+venv/
+
+# Build output
+build/
+builds/
+dist/
+.tools/
+.elyx/
+heatmap/.elyxbuilder/cache/
+heatmap/.elyxbuilder/stats.yml
+heatmap/res/dex/*.dex
+
+# Caches
+.ruff_cache/
+.pytest_cache/
+.ty/
+
+# Secrets
+.env

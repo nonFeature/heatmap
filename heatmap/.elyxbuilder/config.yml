@@ -1,0 +1,21 @@
+zipFormat: eaf
+source: heatmap/src
+buildNameUncompiled: Heatmap
+buildNameCompiled: Heatmap
+ignoreAll:
+  - .elyxbuilder/cache/*
+compilationIgnore:
+  - heatmap/src/main.py
+obfuscationConfig:
+  stripDocstrings: false
+  removeLogs: false
+  renameLocals: false
+  encodeStrings: false
+  encodeNumbers: false
+  zlibCompression: false
+  saveMapping: false
+  junkCode: false
+  stringSplitting: false
+  loaderStub: false
+  loaderStubDynamic: false
+  loaderStubDynamicKey: null

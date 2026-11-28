@@ -1,0 +1,7 @@
+{
+  "metainfo": "heatmap/metainfo.json",
+  "main": "heatmap/src/main.py",
+  "strings": "heatmap/locales",
+  "assets": "heatmap/res",
+  "elyxbuilder": "heatmap/.elyxbuilder"
+}
