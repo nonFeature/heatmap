@@ -14,6 +14,21 @@ if sys.platform == "win32":
 ROOT_DIR = Path(__file__).parent.resolve()
 DEX_SRC_DIR = ROOT_DIR / "dex_src"
 OUT_DEX = ROOT_DIR / "heatmap" / "res" / "dex" / "gh_heatmap.dex"
+INLINE_BOT_FILE = ROOT_DIR / "heatmap" / "src" / "utils" / "inline.py"
+PROD_BOT = "nonHeatbot"
+TEST_BOT = f"test{PROD_BOT}"
+
+
+def apply_test_bot() -> str | None:
+    """INLINE_BOT -> test<prod> на время упаковки. Возвращает исходник для восстановления."""
+    content = INLINE_BOT_FILE.read_text(encoding="utf-8")
+    needle = f'INLINE_BOT = "{PROD_BOT}"'
+    if needle not in content:
+        print(f"❌ '{needle}' not found in {INLINE_BOT_FILE.relative_to(ROOT_DIR)}")
+        return None
+    INLINE_BOT_FILE.write_text(content.replace(needle, f'INLINE_BOT = "{TEST_BOT}"'), encoding="utf-8")
+    print(f"🧪 TEST build: inline bot @{TEST_BOT}")
+    return content
 
 
 def parse_args() -> tuple[argparse.Namespace, list[str]]:
@@ -21,6 +36,7 @@ def parse_args() -> tuple[argparse.Namespace, list[str]]:
     parser.add_argument("--no-dex", "--skip-dex", action="store_true", dest="no_dex", help="Skip Kotlin -> DEX compilation")
     parser.add_argument("--no-lint", action="store_true", help="Skip ruff and ty checks")
     parser.add_argument("--no-minify", action="store_true", help="Use D8 instead of R8 shrinking for DEX")
+    parser.add_argument("--test", action="store_true", help="Build against the test inline bot (test<prod bot name>)")
     parser.add_argument("-n", "--no-compile", action="store_true", help="Pack .py sources without .pyc compilation")
     parser.add_argument("-c", "--compile", type=int, default=2, choices=[0, 1, 2], help="Python bytecode optimization level (default: 2)")
     return parser.parse_known_args()
@@ -239,9 +255,25 @@ def main() -> None:
     py_dir = str(Path(sys.executable).resolve().parent)
     path_parts = [p for p in env.get("PATH", "").split(os.pathsep) if p and "WindowsApps" not in p]
     env["PATH"] = os.pathsep.join([py_dir, *path_parts])
-    res = subprocess.run(cmd, cwd=str(ROOT_DIR), env=env)
+    original_inline = None
+    if args.test:
+        original_inline = apply_test_bot()
+        if original_inline is None:
+            sys.exit(1)
+    try:
+        res = subprocess.run(cmd, cwd=str(ROOT_DIR), env=env)
+    finally:
+        if original_inline is not None:
+            INLINE_BOT_FILE.write_text(original_inline, encoding="utf-8")
     if res.returncode != 0:
         sys.exit(res.returncode)
+    if args.test:
+        artifact = ROOT_DIR / "builds" / "Heatmap.eaf"
+        test_artifact = artifact.with_name("Heatmap-test.eaf")
+        if artifact.exists():
+            test_artifact.unlink(missing_ok=True)
+            artifact.rename(test_artifact)
+            print(f"🧪 TEST artifact: {test_artifact.relative_to(ROOT_DIR)}")
 
 
 if __name__ == "__main__":

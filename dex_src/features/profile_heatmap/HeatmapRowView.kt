@@ -4,15 +4,15 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
-import android.graphics.drawable.RippleDrawable
 import android.os.SystemClock
 import android.text.TextPaint
 import android.text.TextUtils
@@ -67,6 +67,8 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
     private val headerHeight = maxOf(dp(18f), titleSize * 1.32f)
 
     private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val iconRect = RectF()
     private val captionPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = labelSize
@@ -76,7 +78,7 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
     private val weekdayWidth = computeWeekdayWidth()
 
     private val strip: HeatmapStripView
-    private val scroll: ScrollContainer
+    private val scroll: HeatmapScrollContainer
 
     private var host: Any? = null
     private var login: String? = null
@@ -99,7 +101,6 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
     private var titleColor = 0
     private var captionColor = 0
     private var labelColor = 0
-    private var lastSelectorColor = 0
     private var lastPaletteRebuildMs = 0L
     private var pendingColorRefresh = false
     private var titleFace: Typeface? = null
@@ -114,13 +115,9 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
 
     init {
         setWillNotDraw(false)
-        isClickable = true
         strip = HeatmapStripView(context, labelSize)
-        scroll = ScrollContainer(context).apply {
-            addView(strip)
-        }
+        scroll = HeatmapScrollContainer(context, strip)
         addView(scroll)
-        foreground = HeatmapHook.nativeSelector()
         strip.setMetrics(largeCell, largeGap, largeMonth, true)
     }
 
@@ -145,7 +142,6 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
         start: String = "",
         view: String = "auto",
     ) {
-        val hostChanged = host != null && this.host !== host
         if (host != null) this.host = host
 
         val modeChanged = this.viewMode != view
@@ -164,7 +160,7 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
 
         titleFace = HeatmapHook.boldTypeface()
         pendingColorRefresh = false
-        val paletteUpdated = updateThemeColors(forceSelector = hostChanged)
+        val paletteUpdated = updateThemeColors()
 
         val hasData = !levels.isNullOrEmpty()
         val hadPrevData = hadData
@@ -189,7 +185,7 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
             return
         }
         pendingColorRefresh = false
-        val changed = updateThemeColors(forceSelector = false)
+        val changed = updateThemeColors()
         if (!changed) return
 
         lastPaletteRebuildMs = SystemClock.uptimeMillis()
@@ -203,7 +199,7 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
         host = null
     }
 
-    private fun updateThemeColors(forceSelector: Boolean): Boolean {
+    private fun updateThemeColors(): Boolean {
         val prevBg = cardBgColor
         val prevTitle = titleColor
         val prevCaption = captionColor
@@ -215,20 +211,6 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
         labelColor = captionColor
         scroll.setMonthFadeColor(cardBgColor)
 
-        val selectorColor = HeatmapHook.themeColor("key_listSelector", host)
-        if (foreground == null || forceSelector) {
-            foreground = HeatmapHook.nativeSelector(host)
-            lastSelectorColor = selectorColor
-        } else if (selectorColor != 0 && selectorColor != lastSelectorColor) {
-            val fg = foreground
-            if (fg is RippleDrawable) {
-                fg.setColor(ColorStateList.valueOf(selectorColor))
-            } else {
-                foreground = HeatmapHook.nativeSelector(host)
-            }
-            lastSelectorColor = selectorColor
-        }
-
         val resolved = resolveThemePalette(host, paletteSpec)
         palette = resolved
 
@@ -238,38 +220,31 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
             !prevPalette.contentEquals(resolved)
     }
 
-    override fun setEnabled(enabled: Boolean) {
-        // RecyclerListView applies ListAdapter.isEnabled (false on self profile); keep enabled so
-        // native press/ripple and taps work uniformly on all profiles while row selector stays disabled.
-        super.setEnabled(true)
-    }
-
-    override fun shouldDelayChildPressedState(): Boolean = true
+    override fun dispatchSetPressed(pressed: Boolean) {}
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        // RecyclerListViewItemClickListener probes clickable rows on ACTION_DOWN with a synthetic (0, 0) event.
-        // Passing that probe to super schedules CheckForTap that never cancels when ScrollContainer takes the
-        // real gesture, causing pressed highlight during horizontal scroll.
+        // RecyclerListViewItemClickListener probes clickable rows on ACTION_DOWN with eventTime==0 && downTime==0
+        // and local (x, y). Only claim the touch when stopping an active fling so tapping a moving strip stops it.
         if (event.actionMasked == MotionEvent.ACTION_DOWN && event.eventTime == 0L && event.downTime == 0L) {
-            return true
+            val inScroll = scroll.visibility == VISIBLE &&
+                event.x >= scroll.left && event.x <= scroll.right &&
+                event.y >= scroll.top && event.y <= scroll.bottom
+            return inScroll && scroll.canScroll() && scroll.isActivelyFlinging()
         }
-        return super.onTouchEvent(event)
+        return false
     }
 
-    override fun performClick(): Boolean {
-        super.performClick()
+    internal fun onCardClick() {
         val handle = login
         if (!handle.isNullOrEmpty()) {
             val target = HeatmapHook.activityContextOf(host) ?: context
             HeatmapHook.openGithub(target, handle)
         }
-        return true
     }
 
-    override fun performLongClick(): Boolean {
-        super.performLongClick()
-        // Индивидуальность: редакт предлагается ТОЛЬКО по зажатию, не по тапу.
-        HeatmapHook.requestEdit()
+    internal fun onCardLongClick(): Boolean {
+        scroll.cancelTouch()
+        HeatmapHook.requestEdit(this, host, "github")
         return true
     }
 
@@ -335,36 +310,26 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
                 labels = true
             }
         }
-        val labelMode = Companion.labelsMode
-        val effLabels = when (labelMode) {
-            "none" -> false
-            "months" -> false
-            else -> labels
-        }
-        val effMonth = when (labelMode) {
-            "none" -> 0f
-            "months" -> if (month <= 0f) largeMonth else month
-            else -> month
-        }
-        val gutter = if (effLabels) weekdayWidth else 0f
-        if (mode != layout || cell != layoutCell || gap != layoutGap || effMonth != layoutMonth || effLabels != layoutLabels) {
+        val gutter = if (labels) weekdayWidth else 0f
+        if (mode != layout || cell != layoutCell || gap != layoutGap || month != layoutMonth || labels != layoutLabels) {
             layout = mode
             layoutCell = cell
             layoutGap = gap
-            layoutMonth = effMonth
-            layoutLabels = effLabels
+            layoutMonth = month
+            layoutLabels = labels
             layoutGutter = gutter
-            strip.setMetrics(cell, gap, effMonth, effMonth > 0f)
+            strip.setMetrics(cell, gap, month, month > 0f)
             // Start at the latest weeks (right edge) for both scrollable layouts (LARGE and FULL).
             pendingScrollEnd = true
         }
     }
 
-    fun onAppearanceChanged() {
-        // Индивидуализация: сбрасываем кеш лейаута, чтобы resolveLayout() пересчитал
-        // подписи и месяцы под новые значения squareCells/labelsMode.
-        layoutLabels = !layoutLabels
-        layoutMonth = -1f
+    fun setViewMode(view: String) {
+        val normalized = normalizeViewMode(view)
+        if (this.viewMode == normalized) return
+        this.viewMode = normalized
+        snapNext = !hadData
+        pendingScrollEnd = true
         requestLayout()
         invalidate()
     }
@@ -463,14 +428,26 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
             titlePaint.textSize = titleSize
             titlePaint.color = if (titleColor != 0) titleColor else Color.GRAY
             titlePaint.textAlign = Paint.Align.LEFT
-            val maxTitleW = (width - padX * 2 - reservedRight).coerceAtLeast(0f)
+            val iconW = drawServiceIcon(canvas, baseline, titlePaint)
+            val maxTitleW = (width - padX * 2 - reservedRight - iconW).coerceAtLeast(0f)
             val label = TextUtils.ellipsize("@$handle", titlePaint, maxTitleW, TextUtils.TruncateAt.END)
             if (label.isNotEmpty()) {
-                canvas.drawText(label, 0, label.length, left, baseline, titlePaint)
+                canvas.drawText(label, 0, label.length, left + iconW, baseline, titlePaint)
             }
         }
 
         drawWeekdayLabels(canvas)
+    }
+
+    /** Иконка сервиса слева от заголовка, тонируется в цвет текста. Возвращает занятую ширину. */
+    private fun drawServiceIcon(canvas: Canvas, baseline: Float, paint: TextPaint): Float {
+        val bmp = HeatmapHook.serviceIcon("github") ?: return 0f
+        val size = paint.textSize * 1.05f
+        val mid = baseline + (paint.ascent() + paint.descent()) / 2f
+        iconRect.set(padX, mid - size / 2f, padX + size, mid + size / 2f)
+        iconPaint.colorFilter = PorterDuffColorFilter(paint.color, PorterDuff.Mode.SRC_IN)
+        canvas.drawBitmap(bmp, null, iconRect, iconPaint)
+        return size + dp(6f)
     }
 
     override fun onAttachedToWindow() {
@@ -503,253 +480,21 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
 
     private fun dp(value: Float): Float = value * density
 
-    /**
-     * Scrollable container driving ColumnView Venetian blinds ("жалюзи") only on the edge-crossing
-     * columns plus a tiny fade on the month header strip, without touching inner RenderNodes.
-     */
-    private inner class ScrollContainer(context: Context) : HorizontalScrollView(context) {
-
-        private val monthFadeWidth = dp(12f)
-        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-        private val pressCancelSlop = min(touchSlop, dp(4f))
-        private val tapTimeout = ViewConfiguration.getTapTimeout().toLong()
-        private val monthLeftPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val monthRightPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private var monthFadeColor = 0
-        private var shaderWidth = 0
-        private var leftMonthAlpha = 0f
-        private var rightMonthAlpha = 0f
-
-        private var downX = 0f
-        private var downY = 0f
-        private var downScrollX = 0
-        private var moved = false
-        private var trackingTap = false
-        private var pressedByTap = false
-        private var longPressConsumed = false
-        private var lastScrollUptimeMs = 0L
-        private var pendingScrollToken = 0
-
-        private val pendingPressRunnable = Runnable {
-            if (trackingTap && !moved && isAttachedToWindow) {
-                pressedByTap = true
-                this@HeatmapRowView.drawableHotspotChanged(downX + left, downY + top)
-                this@HeatmapRowView.isPressed = true
-            }
-        }
-
-        // Редакт карточек — только по зажатию: зажатие без прокрутки открывает настройки,
-        // тап остаётся штатным действием (открытие профиля GitHub).
-        private val pendingLongPressRunnable = Runnable {
-            if (trackingTap && !moved && isAttachedToWindow) {
-                longPressConsumed = true
-                trackingTap = false
-                removeCallbacks(pendingPressRunnable)
-                cancelPendingPress()
-                this@HeatmapRowView.isPressed = false
-                this@HeatmapRowView.performLongClick()
-            }
-        }
-
-        private fun cancelPendingLongPress() {
-            removeCallbacks(pendingLongPressRunnable)
-        }
-
-        init {
-            isHorizontalScrollBarEnabled = false
-            overScrollMode = OVER_SCROLL_NEVER
-        }
-
-        fun setMonthFadeColor(color: Int) {
-            if (color == monthFadeColor) return
-            monthFadeColor = color
-            updateShaders(width)
-            invalidate()
-        }
-
-        private fun updateShaders(w: Int) {
-            if (monthFadeColor == 0 || Color.alpha(monthFadeColor) < 250 || w <= 0) return
-            shaderWidth = w
-            val sw = min(monthFadeWidth, w * 0.35f)
-            monthLeftPaint.shader = LinearGradient(0f, 0f, sw, 0f, monthFadeColor, Color.TRANSPARENT, Shader.TileMode.CLAMP)
-            monthRightPaint.shader = LinearGradient(w.toFloat(), 0f, w - sw, 0f, monthFadeColor, Color.TRANSPARENT, Shader.TileMode.CLAMP)
-        }
-
-        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-            super.onSizeChanged(w, h, oldw, oldh)
-            if (w != shaderWidth) {
-                updateShaders(w)
-            }
-            syncEdgeEffects(scrollX, w)
-        }
-
-        fun scheduleScrollEndCheck(targetX: Int) {
-            val token = ++pendingScrollToken
-            post {
-                if (token != pendingScrollToken || !isAttachedToWindow) return@post
-                val liveMax = (strip.width - width).coerceAtLeast(0)
-                val resolved = if (liveMax > 0) liveMax else targetX.coerceAtLeast(0)
-                if (resolved > 0 && scrollX != resolved) {
-                    scrollTo(resolved, 0)
-                }
-                syncEdgeEffects(scrollX, width)
-            }
-        }
-
-        fun cancelPendingScroll() {
-            pendingScrollToken++
-            cancelPendingPress()
-        }
-
-        private fun cancelPendingPress() {
-            removeCallbacks(pendingPressRunnable)
-            if (pressedByTap) {
-                pressedByTap = false
-                this@HeatmapRowView.isPressed = false
-            }
-        }
-
-        fun syncEdgeEffects(l: Int, viewport: Int) {
-            strip.updateEdgeBlinds(l, viewport)
-            val maxScroll = (strip.measuredWidth - viewport).coerceAtLeast(0)
-            val prevL = leftMonthAlpha
-            val prevR = rightMonthAlpha
-            if (maxScroll <= 0 || viewport <= 0) {
-                leftMonthAlpha = 0f
-                rightMonthAlpha = 0f
-            } else {
-                leftMonthAlpha = (l / monthFadeWidth).coerceIn(0f, 1f)
-                rightMonthAlpha = ((maxScroll - l) / monthFadeWidth).coerceIn(0f, 1f)
-            }
-            if (leftMonthAlpha != prevL || rightMonthAlpha != prevR) {
-                invalidate()
-            }
-        }
-
-        override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
-            super.onScrollChanged(l, t, oldl, oldt)
-            if (l != oldl) {
-                lastScrollUptimeMs = SystemClock.uptimeMillis()
-                if (trackingTap && l != downScrollX) {
-                    moved = true
-                    cancelPendingPress()
-                }
-            }
-            syncEdgeEffects(l, width)
-        }
-
-        override fun dispatchDraw(canvas: Canvas) {
-            super.dispatchDraw(canvas)
-            val monthH = strip.monthBarHeight()
-            if (monthH <= 0f || monthFadeColor == 0 || Color.alpha(monthFadeColor) < 250 || width <= 0) return
-            if (leftMonthAlpha <= 0f && rightMonthAlpha <= 0f) return
-            if (shaderWidth != width) updateShaders(width)
-
-            val sw = min(monthFadeWidth, width * 0.35f)
-            canvas.save()
-            canvas.translate(scrollX.toFloat(), 0f)
-            if (leftMonthAlpha > 0.01f) {
-                monthLeftPaint.alpha = (leftMonthAlpha * 255f).roundToInt().coerceIn(0, 255)
-                canvas.drawRect(0f, 0f, sw, monthH, monthLeftPaint)
-            }
-            if (rightMonthAlpha > 0.01f) {
-                monthRightPaint.alpha = (rightMonthAlpha * 255f).roundToInt().coerceIn(0, 255)
-                canvas.drawRect(width - sw, 0f, width.toFloat(), monthH, monthRightPaint)
-            }
-            canvas.restore()
-        }
-
-        override fun onTouchEvent(ev: MotionEvent): Boolean {
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    cancelPendingScroll()
-                    downX = ev.x
-                    downY = ev.y
-                    downScrollX = scrollX
-                    moved = false
-                    pressedByTap = false
-                    longPressConsumed = false
-                    val wasScrollingRecently = SystemClock.uptimeMillis() - lastScrollUptimeMs < 80L
-                    val handled = super.onTouchEvent(ev)
-                    trackingTap = handled && !wasScrollingRecently
-                    if (trackingTap) {
-                        postDelayed(pendingPressRunnable, tapTimeout)
-                        postDelayed(pendingLongPressRunnable, ViewConfiguration.getLongPressTimeout().toLong())
-                    }
-                    return handled
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = abs(ev.x - downX)
-                    val dy = abs(ev.y - downY)
-                    if (dx > pressCancelSlop || dy > pressCancelSlop) {
-                        removeCallbacks(pendingPressRunnable)
-                        cancelPendingLongPress()
-                    }
-                    if (!moved && (dx > touchSlop || dy > touchSlop)) {
-                        moved = true
-                        cancelPendingPress()
-                    }
-                    return super.onTouchEvent(ev)
-                }
-                MotionEvent.ACTION_UP -> {
-                    removeCallbacks(pendingPressRunnable)
-                    cancelPendingLongPress()
-                    if (longPressConsumed) {
-                        // Long-press уже отработал (открыл редакт) — не трактуем подъём пальца как тап.
-                        longPressConsumed = false
-                        trackingTap = false
-                        moved = false
-                        cancelPendingPress()
-                        return super.onTouchEvent(ev)
-                    }
-                    val handled = super.onTouchEvent(ev)
-                    val isTap = trackingTap && !moved && abs(scrollX - downScrollX) <= 2 &&
-                        ev.x in 0f..width.toFloat() && ev.y in 0f..height.toFloat()
-                    trackingTap = false
-                    moved = false
-                    if (isTap) {
-                        this@HeatmapRowView.drawableHotspotChanged(ev.x + left, ev.y + top)
-                        this@HeatmapRowView.isPressed = false
-                        pressedByTap = false
-                        this@HeatmapRowView.performClick()
-                    } else {
-                        cancelPendingPress()
-                    }
-                    return handled
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    cancelPendingPress()
-                    cancelPendingLongPress()
-                    longPressConsumed = false
-                    trackingTap = false
-                    moved = false
-                    return super.onTouchEvent(ev)
-                }
-            }
-            return super.onTouchEvent(ev)
-        }
-    }
-
     companion object {
         private val ACCENT_STEPS = floatArrayOf(0.0f, 0.32f, 0.56f, 0.78f, 1.0f)
 
-        // Индивидуализация внешнего вида: квадратные клетки и режим подписей.
-        // Меняются только из HeatmapHook.setAppearance(); @Volatile, т.к. пишутся из моста.
-        @Volatile
-        @JvmStatic
-        var squareCells = false
-
-        @Volatile
-        @JvmStatic
-        var labelsMode: String = "full"
-
-        private val DEFAULT_DARK = intArrayOf(
+        internal val DEFAULT_DARK = intArrayOf(
             Color.parseColor("#2d333b"),
             Color.parseColor("#0e4429"),
             Color.parseColor("#006d32"),
             Color.parseColor("#26a641"),
             Color.parseColor("#39d353"),
         )
+
+        fun normalizeViewMode(raw: String?): String {
+            val mode = raw?.trim()?.lowercase() ?: "auto"
+            return if (mode == "compact" || mode == "large" || mode == "full") mode else "auto"
+        }
 
         fun resolveThemePalette(host: Any?, fallbackSpec: String?): IntArray {
             val bgRaw = HeatmapHook.themeColor("key_windowBackgroundWhite", host)
@@ -803,11 +548,221 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
 }
 
 /**
+ * Scrollable container driving ColumnView Venetian blinds ("жалюзи") only on the edge-crossing
+ * columns plus a tiny fade on the month header strip, without touching inner RenderNodes.
+ * Taps and long-presses stay owned by RecyclerListView.
+ */
+internal class HeatmapScrollContainer(
+    context: Context,
+    private val strip: HeatmapStripView,
+) : HorizontalScrollView(context) {
+
+    private val density = context.resources.displayMetrics.density
+    private fun dp(value: Float): Float = value * density
+
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val monthFadeWidth = dp(12f)
+    private val monthLeftPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val monthRightPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var monthFadeColor = 0
+    private var shaderWidth = 0
+    private var leftMonthAlpha = 0f
+    private var rightMonthAlpha = 0f
+
+    private var flinging = false
+    private var lastFlingFrameUptimeMs = 0L
+    private var downX = 0f
+    private var downY = 0f
+    private var draggingHorizontally = false
+    private var ignoringUntilUp = false
+    private var pendingScrollToken = 0
+
+    init {
+        isHorizontalScrollBarEnabled = false
+        isClickable = false
+        isLongClickable = false
+        overScrollMode = OVER_SCROLL_NEVER
+        addView(strip)
+    }
+
+    fun canScroll(): Boolean {
+        val child = getChildAt(0) ?: return false
+        return child.width > (width - paddingLeft - paddingRight)
+    }
+
+    fun isActivelyFlinging(): Boolean =
+        flinging && (SystemClock.uptimeMillis() - lastFlingFrameUptimeMs < 48L)
+
+    fun cancelTouch() {
+        draggingHorizontally = false
+        ignoringUntilUp = true
+        val now = SystemClock.uptimeMillis()
+        val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+        try {
+            super.onTouchEvent(cancel)
+        } finally {
+            cancel.recycle()
+        }
+    }
+
+    override fun fling(velocityX: Int) {
+        flinging = true
+        lastFlingFrameUptimeMs = SystemClock.uptimeMillis()
+        super.fling(velocityX)
+    }
+
+    override fun computeScroll() {
+        val prevX = scrollX
+        super.computeScroll()
+        if (flinging) {
+            if (scrollX != prevX) {
+                lastFlingFrameUptimeMs = SystemClock.uptimeMillis()
+            } else if (SystemClock.uptimeMillis() - lastFlingFrameUptimeMs > 32L) {
+                flinging = false
+            }
+        }
+    }
+
+    fun setMonthFadeColor(color: Int) {
+        if (color == monthFadeColor) return
+        monthFadeColor = color
+        updateShaders(width)
+        invalidate()
+    }
+
+    private fun updateShaders(w: Int) {
+        if (monthFadeColor == 0 || Color.alpha(monthFadeColor) < 250 || w <= 0) return
+        shaderWidth = w
+        val sw = min(monthFadeWidth, w * 0.35f)
+        monthLeftPaint.shader = LinearGradient(0f, 0f, sw, 0f, monthFadeColor, Color.TRANSPARENT, Shader.TileMode.CLAMP)
+        monthRightPaint.shader = LinearGradient(w.toFloat(), 0f, w - sw, 0f, monthFadeColor, Color.TRANSPARENT, Shader.TileMode.CLAMP)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w != shaderWidth) {
+            updateShaders(w)
+        }
+        syncEdgeEffects(scrollX, w)
+    }
+
+    fun scheduleScrollEndCheck(targetX: Int) {
+        val token = ++pendingScrollToken
+        post {
+            if (token != pendingScrollToken || !isAttachedToWindow) return@post
+            val liveMax = (strip.width - width).coerceAtLeast(0)
+            val resolved = if (liveMax > 0) liveMax else targetX.coerceAtLeast(0)
+            if (resolved > 0 && scrollX != resolved) {
+                scrollTo(resolved, 0)
+            }
+            syncEdgeEffects(scrollX, width)
+        }
+    }
+
+    fun cancelPendingScroll() {
+        pendingScrollToken++
+        flinging = false
+    }
+
+    fun syncEdgeEffects(l: Int, viewport: Int) {
+        strip.updateEdgeBlinds(l, viewport)
+        val maxScroll = (strip.measuredWidth - viewport).coerceAtLeast(0)
+        val prevL = leftMonthAlpha
+        val prevR = rightMonthAlpha
+        if (maxScroll <= 0 || viewport <= 0) {
+            leftMonthAlpha = 0f
+            rightMonthAlpha = 0f
+        } else {
+            leftMonthAlpha = (l / monthFadeWidth).coerceIn(0f, 1f)
+            rightMonthAlpha = ((maxScroll - l) / monthFadeWidth).coerceIn(0f, 1f)
+        }
+        if (leftMonthAlpha != prevL || rightMonthAlpha != prevR) {
+            invalidate()
+        }
+    }
+
+    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+        super.onScrollChanged(l, t, oldl, oldt)
+        syncEdgeEffects(l, width)
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        val monthH = strip.monthBarHeight()
+        if (monthH <= 0f || monthFadeColor == 0 || Color.alpha(monthFadeColor) < 250 || width <= 0) return
+        if (leftMonthAlpha <= 0f && rightMonthAlpha <= 0f) return
+        if (shaderWidth != width) updateShaders(width)
+
+        val sw = min(monthFadeWidth, width * 0.35f)
+        canvas.save()
+        canvas.translate(scrollX.toFloat(), 0f)
+        if (leftMonthAlpha > 0.01f) {
+            monthLeftPaint.alpha = (leftMonthAlpha * 255f).roundToInt().coerceIn(0, 255)
+            canvas.drawRect(0f, 0f, sw, monthH, monthLeftPaint)
+        }
+        if (rightMonthAlpha > 0.01f) {
+            monthRightPaint.alpha = (rightMonthAlpha * 255f).roundToInt().coerceIn(0, 255)
+            canvas.drawRect(width - sw, 0f, width.toFloat(), monthH, monthRightPaint)
+        }
+        canvas.restore()
+    }
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (!canScroll()) return false
+        return super.onInterceptTouchEvent(ev)
+    }
+
+    override fun onTouchEvent(ev: MotionEvent): Boolean {
+        if (!canScroll()) return false
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                flinging = false
+                downX = ev.x
+                downY = ev.y
+                draggingHorizontally = false
+                ignoringUntilUp = false
+                return super.onTouchEvent(ev)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (ignoringUntilUp) return false
+                if (!draggingHorizontally) {
+                    val dx = abs(ev.x - downX)
+                    val dy = abs(ev.y - downY)
+                    if (dy > touchSlop && dy > dx * 1.15f) {
+                        ignoringUntilUp = true
+                        val cancel = MotionEvent.obtain(ev)
+                        cancel.action = MotionEvent.ACTION_CANCEL
+                        try {
+                            super.onTouchEvent(cancel)
+                        } finally {
+                            cancel.recycle()
+                        }
+                        return false
+                    }
+                    if (dx > touchSlop) {
+                        draggingHorizontally = true
+                    }
+                }
+                return super.onTouchEvent(ev)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val wasIgnoring = ignoringUntilUp
+                draggingHorizontally = false
+                ignoringUntilUp = false
+                if (wasIgnoring) return false
+                return super.onTouchEvent(ev)
+            }
+        }
+        return super.onTouchEvent(ev)
+    }
+}
+
+/**
  * Per-column RenderNode-backed Views paired with a cached MonthStripView.
  * Inner columns draw flat once and stay cached; only the 1–2 columns actively crossing the
  * left/right viewport edges invalidate and fold open/shut like SelectAnimatedEmojiDialog's blinds.
  */
-private class HeatmapStripView(
+internal class HeatmapStripView(
     context: Context,
     labelSize: Float,
 ) : ViewGroup(context) {
@@ -841,8 +796,7 @@ private class HeatmapStripView(
     fun monthBarHeight(): Float = if (showMonths) monthHeight else 0f
 
     fun setMetrics(cell: Float, gap: Float, monthHeight: Float, showMonths: Boolean) {
-        val square = HeatmapRowView.squareCells
-        val radius = if (square) 0f else (cell * 0.1f).coerceAtLeast(dp(1f))
+        val radius = (cell * 0.1f).coerceAtLeast(dp(1f))
         if (this.cell == cell && this.gap == gap && this.monthHeight == monthHeight && this.showMonths == showMonths && this.radius == radius) return
         this.cell = cell
         this.gap = gap

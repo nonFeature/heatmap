@@ -1,8 +1,8 @@
 package non.feature.ghheatmap.heatmap
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Typeface
-import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.util.SparseIntArray
 import android.os.Handler
@@ -65,10 +65,24 @@ object HeatmapHook {
         val totalText: String,
         val dailyText: String,
         val langs: String,
+        val cols: Int,
+        val levels: String,
+        val start: String,
+        val palette: String,
+        val view: String,
+        val wakaId: String = "",
+    )
+
+    class ProfilePrefs(
+        val cardOrder: String,
+        val wakaDisplay: String,
+        val ghView: String,
+        val wkView: String,
     )
 
     private val rows = HashMap<Long, RowData>()
     private val wakaRows = HashMap<Long, WakaRowData>()
+    private val profilePrefs = HashMap<Long, ProfilePrefs>()
     private val localUnhooks = ArrayList<XC_MethodHook.Unhook>()
     private val ownIndex = WeakHashMap<Any, Int>()
     private val ownWakaIndex = WeakHashMap<Any, Int>()
@@ -77,6 +91,7 @@ object HeatmapHook {
     private val prevWakaIndex = WeakHashMap<Any, Int>()
     private val prevSectionIndex = WeakHashMap<Any, Int>()
     private val activeAdapters = Collections.newSetFromMap(WeakHashMap<Any, Boolean>())
+    private val hookedListenerClasses = HashSet<Class<*>>()
     private val hostViews = WeakHashMap<Any, MutableSet<WeakReference<HeatmapRowView>>>()
     private val wakaHostViews = WeakHashMap<Any, MutableSet<WeakReference<WakatimeRowView>>>()
     private var rowFieldCache: List<Field>? = null
@@ -144,64 +159,142 @@ object HeatmapHook {
     }
 
     @JvmStatic
-    fun setViewMode(view: String) {
-        val changed = synchronized(rows) {
-            var any = false
-            for ((id, row) in rows) {
-                if (row.view != view) {
-                    rows[id] = RowData(row.login, row.cols, row.levels, row.total, row.palette, row.caption, row.start, view)
-                    any = true
-                }
-            }
-            any
-        }
-        if (changed) {
-            notifyAdapter(null)
-        }
+    fun setViewMode(ghView: String, wkView: String) {
+        val nextGh = HeatmapRowView.normalizeViewMode(ghView)
+        val nextWk = HeatmapRowView.normalizeViewMode(wkView)
+        if (defaultGhView == nextGh && defaultWkView == nextWk) return
+        defaultGhView = nextGh
+        defaultWkView = nextWk
+        refreshLiveAppearance(targetDialogId = null)
+        notifyAdapter(null)
     }
 
-    /** Порядок карточек: «github_first» — GitHub сверху, «wakatime_first» — WakaTime сверху. */
+    /** Глобальные настройки по умолчанию (переопределяются profilePrefs[dialogId] при синке). */
     @Volatile
     private var cardOrder: String = "github_first"
+
+    @Volatile
+    private var defaultGhView: String = "auto"
+
+    @Volatile
+    private var defaultWkView: String = "auto"
 
     /** Колбэк редактирования по зажатию: приходит из Python как java.lang.Runnable. */
     @Volatile
     private var editListener: Runnable? = null
 
+    @Volatile
+    private var lastEditDialogId: Long = 0L
+
+    @Volatile
+    private var lastEditKind: String = "github"
+
+    private fun normalizeOrder(order: String): String =
+        if (order.trim().equals("wakatime_first", true)) "wakatime_first" else "github_first"
+
+    private fun effectiveOrder(dialogId: Long): String =
+        synchronized(profilePrefs) { profilePrefs[dialogId]?.cardOrder } ?: cardOrder
+
+    private fun effectiveWakaDisplay(dialogId: Long): String =
+        synchronized(profilePrefs) { profilePrefs[dialogId]?.wakaDisplay } ?: "both"
+
+    private fun effectiveGhView(dialogId: Long): String =
+        synchronized(profilePrefs) { profilePrefs[dialogId]?.ghView } ?: defaultGhView
+
+    private fun effectiveWkView(dialogId: Long): String =
+        synchronized(profilePrefs) { profilePrefs[dialogId]?.wkView } ?: defaultWkView
+
     @JvmStatic
     fun setCardOrder(order: String) {
-        val normalized = if (order.trim().equals("wakatime_first", true)) "wakatime_first" else "github_first"
+        val normalized = normalizeOrder(order)
         if (cardOrder == normalized) return
         cardOrder = normalized
         // Слот-структура меняется — нужен полный пересчёт, обычный notifyItemChanged не годится.
         notifyAdapter(null, force = true)
     }
 
+    /** Иконки сервисов в заголовках карточек: приходят из Python как Bitmap (res/svg). */
+    private val serviceIcons = HashMap<String, Bitmap>()
+
     @JvmStatic
-    fun setAppearance(shape: String, labels: String) {
-        val square = shape.trim().equals("square", true)
-        val mode = labels.trim().lowercase().let { if (it in setOf("full", "months", "none")) it else "full" }
-        val changedSquare = HeatmapRowView.squareCells != square
-        HeatmapRowView.squareCells = square
-        val changedLabels = HeatmapRowView.labelsMode != mode
-        HeatmapRowView.labelsMode = mode
-        if (changedSquare || changedLabels) {
-            // Живые вью должны пересчитать лейаут: сбрасываем их кеш и перерисовываем.
-            val views = synchronized(hostViews) {
-                val out = ArrayList<HeatmapRowView>()
-                for (set in hostViews.values) {
-                    for (ref in set) {
-                        ref.get()?.let { out.add(it) }
-                    }
+    fun setServiceIcon(name: String, icon: Bitmap?) {
+        val key = name.trim().lowercase()
+        if (key.isEmpty() || icon == null) return
+        val isNew = synchronized(serviceIcons) { serviceIcons.put(key, icon) } == null
+        if (isNew) notifyAdapter(null)
+    }
+
+    fun serviceIcon(name: String): Bitmap? = synchronized(serviceIcons) { serviceIcons[name] }
+
+    @JvmStatic
+    fun setProfilePrefs(dialogId: String, order: String, wakaDisplay: String, ghView: String, wkView: String) {
+        val id = dialogId.trim().toLongOrNull() ?: return
+        val next = ProfilePrefs(
+            cardOrder = normalizeOrder(order),
+            wakaDisplay = WakatimeRowView.normalizeDisplayMode(wakaDisplay),
+            ghView = HeatmapRowView.normalizeViewMode(ghView),
+            wkView = HeatmapRowView.normalizeViewMode(wkView),
+        )
+        val prevOrder = effectiveOrder(id)
+        val prev = synchronized(profilePrefs) {
+            val old = profilePrefs[id]
+            profilePrefs[id] = next
+            old
+        }
+        if (prev != null &&
+            prev.cardOrder == next.cardOrder &&
+            prev.wakaDisplay == next.wakaDisplay &&
+            prev.ghView == next.ghView &&
+            prev.wkView == next.wkView
+        ) {
+            return
+        }
+        refreshLiveAppearance(targetDialogId = id)
+        notifyAdapter(id, force = prevOrder != next.cardOrder)
+    }
+
+    @JvmStatic
+    fun clearProfilePrefs(dialogId: String) {
+        val id = dialogId.trim().toLongOrNull() ?: return
+        val prevOrder = effectiveOrder(id)
+        synchronized(profilePrefs) { profilePrefs.remove(id) } ?: return
+        refreshLiveAppearance(targetDialogId = id)
+        notifyAdapter(id, force = prevOrder != cardOrder)
+    }
+
+    private fun refreshLiveAppearance(targetDialogId: Long?) {
+        val ghViews = synchronized(hostViews) {
+            val out = ArrayList<Pair<Long, HeatmapRowView>>()
+            for ((host, set) in hostViews) {
+                val did = dialogIdOf(host)
+                if (targetDialogId != null && did != targetDialogId) continue
+                for (ref in set) {
+                    ref.get()?.let { out.add(did to it) }
                 }
-                out
             }
-            for (v in views) {
-                try {
-                    v.onAppearanceChanged()
-                } catch (_: Throwable) {}
+            out
+        }
+        for ((did, v) in ghViews) {
+            try {
+                v.setViewMode(effectiveGhView(did))
+            } catch (_: Throwable) {}
+        }
+        val wkViews = synchronized(wakaHostViews) {
+            val out = ArrayList<Pair<Long, WakatimeRowView>>()
+            for ((host, set) in wakaHostViews) {
+                val did = dialogIdOf(host)
+                if (targetDialogId != null && did != targetDialogId) continue
+                for (ref in set) {
+                    ref.get()?.let { out.add(did to it) }
+                }
             }
-            notifyAdapter(null)
+            out
+        }
+        for ((did, v) in wkViews) {
+            try {
+                v.setDisplayMode(effectiveWakaDisplay(did))
+                v.setViewMode(effectiveWkView(did))
+            } catch (_: Throwable) {}
         }
     }
 
@@ -212,25 +305,41 @@ object HeatmapHook {
         totalText: String,
         dailyText: String,
         langs: String,
+        cols: String,
+        levels: String,
+        start: String,
+        palette: String,
+        view: String,
+        wakaId: String,
     ) {
         val id = dialogId.trim().toLongOrNull()
         if (id == null) {
             HeatmapDebug.log("setWakatime: bad dialogId '$dialogId'")
             return
         }
-        if (totalText.isEmpty() || login.isEmpty()) {
+        val parsedCols = cols.trim().toIntOrNull() ?: 0
+        if (totalText.isEmpty() && (parsedCols <= 0 || levels.isEmpty())) {
             clearWakatime(dialogId)
             return
         }
         val previous = synchronized(wakaRows) { wakaRows[id] }
         if (previous != null &&
+            previous.login == login &&
             previous.totalText == totalText &&
             previous.dailyText == dailyText &&
-            previous.langs == langs
+            previous.langs == langs &&
+            previous.cols == parsedCols &&
+            previous.levels == levels &&
+            previous.start == start &&
+            previous.palette == palette &&
+            previous.view == view &&
+            previous.wakaId == wakaId
         ) {
             return
         }
-        synchronized(wakaRows) { wakaRows[id] = WakaRowData(login, totalText, dailyText, langs) }
+        synchronized(wakaRows) {
+            wakaRows[id] = WakaRowData(login, totalText, dailyText, langs, parsedCols, levels, start, palette, view, wakaId)
+        }
         notifyAdapter(id)
     }
 
@@ -242,8 +351,14 @@ object HeatmapHook {
     }
 
     /** Зовётся из long-press в карточках: единственный обратный канал в Python. */
+    @Volatile
+    private var editAnchorRef: WeakReference<View>? = null
+
     @JvmStatic
-    fun requestEdit() {
+    fun requestEdit(anchor: View?, host: Any? = null, kind: String = "github") {
+        lastEditDialogId = dialogIdOf(host)
+        lastEditKind = kind
+        editAnchorRef = anchor?.let { WeakReference(it) }
         val listener = editListener ?: return
         try {
             listener.run()
@@ -251,6 +366,13 @@ object HeatmapHook {
             HeatmapDebug.logOnce("edit-err", "requestEdit: ${t.javaClass.simpleName}: ${t.message}")
         }
     }
+
+    /** View карточки, по которой зажали: нужен Python для нативного ItemOptions-попапа. */
+    @JvmStatic
+    fun getEditAnchor(): View? = editAnchorRef?.get()
+
+    @JvmStatic
+    fun getEditTarget(): String = "$lastEditDialogId|$lastEditKind"
 
     @JvmStatic
     fun setEditListener(listener: Runnable?) {
@@ -371,7 +493,9 @@ object HeatmapHook {
                 } catch (_: Throwable) {
                     null
                 }
-                if (viewType == ROW_TYPE || viewType == SECTION_TYPE || viewType == WAKA_TYPE) {
+                if (viewType == ROW_TYPE || viewType == WAKA_TYPE) {
+                    param.result = true
+                } else if (viewType == SECTION_TYPE) {
                     param.result = false
                 }
             }
@@ -381,9 +505,10 @@ object HeatmapHook {
             override fun afterHookedMethod(param: MethodHookParam) {
                 try {
                     if (param.args.size < 2) return
+                    val parent = param.args[0] as? ViewGroup
                     val viewType = param.args[1] as? Int
                     if (viewType == SECTION_TYPE) {
-                        val ctx = contextOf(param.thisObject, param.args[0] as? ViewGroup) ?: return
+                        val ctx = contextOf(param.thisObject, parent) ?: return
                         val rp = resourcesProviderOf(outerOf(param.thisObject))
                         val view = if (sectionProviderCtor != null && rp != null) {
                             sectionProviderCtor?.newInstance(ctx, rp)
@@ -396,8 +521,9 @@ object HeatmapHook {
                         return
                     }
                     if (viewType != ROW_TYPE && viewType != WAKA_TYPE) return
+                    attachListListeners(parent)
                     val ctor = holderCtor ?: return
-                    val ctx = contextOf(param.thisObject, param.args[0] as? ViewGroup) ?: return
+                    val ctx = contextOf(param.thisObject, parent) ?: return
                     val outer = outerOf(param.thisObject)
                     if (viewType == WAKA_TYPE) {
                         val wakaView = WakatimeRowView(ctx)
@@ -508,7 +634,9 @@ object HeatmapHook {
         }
         synchronized(rows) { rows.clear() }
         synchronized(wakaRows) { wakaRows.clear() }
+        synchronized(profilePrefs) { profilePrefs.clear() }
         synchronized(activeAdapters) { activeAdapters.clear() }
+        synchronized(hookedListenerClasses) { hookedListenerClasses.clear() }
         synchronized(ownIndex) { ownIndex.clear() }
         synchronized(ownWakaIndex) { ownWakaIndex.clear() }
         synchronized(ownSectionIndex) { ownSectionIndex.clear() }
@@ -555,6 +683,47 @@ object HeatmapHook {
         } catch (t: Throwable) {
             HeatmapDebug.log("hook $methodName FAILED: ${t.javaClass.simpleName}: ${t.message}")
             0
+        }
+    }
+
+    private fun attachListListeners(listView: ViewGroup?) {
+        if (listView == null) return
+        for (fieldName in arrayOf(
+            "onItemClickListener",
+            "onItemClickListenerExtended",
+            "onItemLongClickListener",
+            "onItemLongClickListenerExtended",
+        )) {
+            val listener = ReflectionCache.getFieldValue(listView, fieldName) ?: continue
+            val cls = listener.javaClass
+            val shouldHook = synchronized(hookedListenerClasses) {
+                hookedListenerClasses.add(cls)
+            }
+            if (!shouldHook) continue
+            hook(cls, "onItemClick", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val view = param.args.getOrNull(0) ?: return
+                    val isLong = (param.method as? Method)?.returnType == Boolean::class.javaPrimitiveType
+                    when (view) {
+                        is HeatmapRowView -> {
+                            if (isLong) {
+                                param.result = view.onCardLongClick()
+                            } else {
+                                view.onCardClick()
+                                param.result = null
+                            }
+                        }
+                        is WakatimeRowView -> {
+                            if (isLong) {
+                                param.result = view.onCardLongClick()
+                            } else {
+                                view.onCardClick()
+                                param.result = null
+                            }
+                        }
+                    }
+                }
+            }, localUnhooks)
         }
     }
 
@@ -671,19 +840,25 @@ object HeatmapHook {
 
     private fun bindView(view: HeatmapRowView, dialogId: Long, host: Any?) {
         val data = synchronized(rows) { rows[dialogId] }
+        val ghView = effectiveGhView(dialogId)
         if (data == null || data.cols <= 0 || data.levels.isEmpty()) {
-            view.bind(host, data?.login, null, 0, "", "")
+            view.bind(host, data?.login, null, 0, "", "", "", ghView)
         } else {
-            view.bind(host, data.login, data.levels, data.cols, data.caption, data.palette, data.start, data.view)
+            view.bind(host, data.login, data.levels, data.cols, data.caption, data.palette, data.start, ghView)
         }
     }
 
     private fun bindWakaView(view: WakatimeRowView, dialogId: Long, host: Any?) {
         val data = synchronized(wakaRows) { wakaRows[dialogId] }
+        val display = effectiveWakaDisplay(dialogId)
+        val wkView = effectiveWkView(dialogId)
         if (data == null) {
-            view.bind(host, null, "", "", "")
+            view.bind(host, null, "", "", "", 0, "", "", "", wkView, display, "")
         } else {
-            view.bind(host, data.login, data.totalText, data.dailyText, data.langs)
+            view.bind(
+                host, data.login, data.totalText, data.dailyText, data.langs,
+                data.cols, data.levels, data.start, data.palette, wkView, display, data.wakaId,
+            )
         }
     }
 
@@ -720,36 +895,10 @@ object HeatmapHook {
         }
         for (v in views) {
             try {
-                v.updateThemeColors()
+                v.refreshThemeColors()
             } catch (t: Throwable) {
-                HeatmapDebug.logOnce("waka-color-err", "updateThemeColors: ${t.javaClass.simpleName}")
+                HeatmapDebug.logOnce("waka-color-err", "refreshThemeColors: ${t.javaClass.simpleName}")
             }
-        }
-    }
-
-    /** Client's own row highlight (same one every cell uses), so no custom ripple is needed. */
-    @JvmStatic
-    @JvmOverloads
-    fun nativeSelector(host: Any? = null): Drawable? {
-        val theme = themeClass ?: return null
-        val rp = resourcesProviderOf(host)
-        val rpClass = resourcesProviderClass
-        if (rp != null && rpClass != null) {
-            val withProvider = ReflectionCache.getMethod(theme, "getSelectorDrawable", Boolean::class.javaPrimitiveType!!, rpClass)
-            if (withProvider != null) {
-                try {
-                    (withProvider.invoke(null, false, rp) as? Drawable)?.let { return it }
-                } catch (t: Throwable) {
-                    HeatmapDebug.logOnce("selector-rp-err", "getSelectorDrawable(rp): ${t.javaClass.simpleName}: ${t.message}")
-                }
-            }
-        }
-        val method = ReflectionCache.getMethod(theme, "getSelectorDrawable", Boolean::class.javaPrimitiveType!!) ?: return null
-        return try {
-            method.invoke(null, false) as? Drawable
-        } catch (t: Throwable) {
-            HeatmapDebug.logOnce("selector-err", "getSelectorDrawable: ${t.javaClass.simpleName}: ${t.message}")
-            null
         }
     }
 
@@ -1074,7 +1223,7 @@ object HeatmapHook {
                 synchronized(prevSectionIndex) { prevSectionIndex[activity] = previousSection }
                 return
             }
-            val wakaFirst = cardOrder.equals("wakatime_first", true) && gh && waka
+            val wakaFirst = effectiveOrder(dialogId).equals("wakatime_first", true) && gh && waka
             val cardSlots = (if (gh) 1 else 0) + (if (waka) 1 else 0)
             val at = slotIndex(activity, rowCount)
             for (f in rowFields()) {

@@ -52,8 +52,8 @@ class HeatmapCore {
         HeatmapHook.clearHeatmap(dialogId)
     }
 
-    fun setViewMode(view: String) {
-        HeatmapHook.setViewMode(view)
+    fun setViewMode(ghView: String, wkView: String) {
+        HeatmapHook.setViewMode(ghView, wkView)
     }
 
     fun setWakatime(
@@ -62,8 +62,14 @@ class HeatmapCore {
         totalText: String,
         dailyText: String,
         langs: String,
+        cols: String,
+        levels: String,
+        start: String,
+        palette: String,
+        view: String,
+        wakaId: String,
     ) {
-        HeatmapHook.setWakatime(dialogId, login, totalText, dailyText, langs)
+        HeatmapHook.setWakatime(dialogId, login, totalText, dailyText, langs, cols, levels, start, palette, view, wakaId)
     }
 
     fun clearWakatime(dialogId: String) {
@@ -74,12 +80,24 @@ class HeatmapCore {
         HeatmapHook.setCardOrder(order)
     }
 
-    fun setAppearance(shape: String, labels: String) {
-        HeatmapHook.setAppearance(shape, labels)
+    fun setProfilePrefs(dialogId: String, cardOrder: String, wakaDisplay: String, ghView: String, wkView: String) {
+        HeatmapHook.setProfilePrefs(dialogId, cardOrder, wakaDisplay, ghView, wkView)
+    }
+
+    fun clearProfilePrefs(dialogId: String) {
+        HeatmapHook.clearProfilePrefs(dialogId)
     }
 
     fun setEditListener(listener: Runnable?) {
         HeatmapHook.setEditListener(listener)
     }
+
+    fun setServiceIcon(name: String, icon: android.graphics.Bitmap?) {
+        HeatmapHook.setServiceIcon(name, icon)
+    }
+
+    fun getEditAnchor(): android.view.View? = HeatmapHook.getEditAnchor()
+
+    fun getEditTarget(): String = HeatmapHook.getEditTarget()
 
 }

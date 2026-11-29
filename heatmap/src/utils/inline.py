@@ -6,7 +6,7 @@ from typing import Any
 import client_utils
 from org.telegram.tgnet import TLRPC
 
-INLINE_BOT = "testnonHeatbot"
+INLINE_BOT = "nonHeatbot"
 INLINE_TIMEOUT = 10.0
 RESOLVE_TTL = 24 * 3600
 RESOLVE_MISS_TTL = 600
@@ -37,6 +37,26 @@ def parse_answer(text: str) -> tuple[str, str, str]:
     value = parts[1] if len(parts) > 1 else ""
     extra = " ".join(parts[2:]) if len(parts) > 2 else ""
     return kind, value, extra
+
+
+def parse_info(text: str) -> tuple[str | None, str | None, str | None] | None:
+    """Разбор ответа команды `ua`: «info <gh|-> <waka|-> <prefs|->».
+
+    None целиком — ответ не про профиль (другая команда или мусор).
+    (None, None, None) — «none»: у профиля ничего нет.
+    """
+    kind, value, extra = parse_answer(text)
+    if kind == "none":
+        return None, None, None
+    if kind != "info":
+        return None
+    parts = [value] + (extra.split() if extra else [])
+
+    def field(index: int) -> str | None:
+        token = parts[index] if len(parts) > index else ""
+        return token if token and token != "-" else None
+
+    return field(0), field(1), field(2)
 
 
 def _items(value: Any) -> list[Any]:
@@ -238,6 +258,10 @@ class Cache:
     def put(self, tg_id: int, login: str | None) -> None:
         with self._lock:
             self._items[int(tg_id)] = (login, time.time())
+
+    def remove(self, tg_id: int) -> None:
+        with self._lock:
+            self._items.pop(int(tg_id), None)
 
     def clear(self) -> None:
         with self._lock:

@@ -1,3 +1,4 @@
+import datetime
 import re
 import time
 from typing import Any
@@ -6,6 +7,7 @@ import requests
 
 WAKATIME_STATS_URL = "https://wakatime.com/api/v1/users/{user_id}/stats"
 WAKATIME_USER_URL = "https://wakatime.com/api/v1/users/{user_id}"
+WAKATIME_DAYS_URL = "https://wakatime.com/api/v1/users/{user_id}/insights/days/public"
 HTTP_TIMEOUT = 10
 
 # Диапазоны пробуются от широкого к узкому: публичный профиль WakaTime
@@ -15,6 +17,7 @@ WAKATIME_RANGES = ("last_year", "all_time", "last_6_months", "last_30_days", "la
 
 class WakatimeProfileError(RuntimeError):
     """Публичный профиль WakaTime закрыт (или UUID не существует)."""
+
 
 # Публичный UUID WakaTime (то, что хранит бот; сам API-ключ нигде не сохраняется).
 _WAKA_ID_RE = re.compile(r"^[0-9a-fA-F]{32}$")
@@ -31,22 +34,14 @@ def _session() -> requests.Session:
 
 
 def clean_waka_id(value: Any) -> str:
-    """UUID без дефисов или с ними; всё остальное — мусор."""
+    """UUID WakaTime в каноничном дефисном виде (так его понимают и API, и сайт);
+    всё остальное — мусор."""
     text = str(value or "").strip().lower()
-    if _WAKA_ID_RE.fullmatch(text):
-        return text
     if _DASHED_RE.fullmatch(text):
-        return text.replace("-", "")
+        return text
+    if _WAKA_ID_RE.fullmatch(text):
+        return f"{text[:8]}-{text[8:12]}-{text[12:16]}-{text[16:20]}-{text[20:]}"
     return ""
-
-
-def dashed_waka_id(value: Any) -> str:
-    """UUID в дефисном виде для запросов к API: WakaTime не принимает UUID
-    без дефисов и отвечает 404 «Not found.» (проверено на живом API)."""
-    waka_id = clean_waka_id(value)
-    if not waka_id:
-        return ""
-    return f"{waka_id[:8]}-{waka_id[8:12]}-{waka_id[12:16]}-{waka_id[16:20]}-{waka_id[20:]}"
 
 
 def http_get_json(url: str, timeout: int = HTTP_TIMEOUT) -> dict:
@@ -90,29 +85,143 @@ def parse_stats(payload: dict) -> dict | None:
     }
 
 
-def fetch_wakatime_user(user_id: str) -> str:
-    """Ник публичного профиля: для надписи и ссылки на wakatime.com/@<ник>."""
-    api_id = dashed_waka_id(user_id)
+def parse_days(payload: dict) -> dict | None:
+    """Разбирает /insights/days/public в сетку уровня 0..4 (по аналогии с GitHub)."""
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        return None
+    raw_days = data.get("days")
+    if not isinstance(raw_days, list) or not raw_days:
+        return None
+
+    parsed: list[tuple[datetime.date, float]] = []
+    for item in raw_days:
+        if not isinstance(item, dict):
+            continue
+        date_s = str(item.get("date") or "").strip()
+        if not date_s:
+            continue
+        try:
+            moment = datetime.date.fromisoformat(date_s)
+        except ValueError:
+            continue
+        try:
+            total = max(0.0, float(item.get("total") or 0.0))
+        except (TypeError, ValueError):
+            total = 0.0
+        parsed.append((moment, total))
+
+    if not parsed:
+        return None
+
+    first = min(moment for moment, _ in parsed)
+    first -= datetime.timedelta(days=(first.weekday() + 1) % 7)
+
+    positives = sorted(total for _, total in parsed if total > 0.0)
+    if positives:
+        n = len(positives)
+        q1 = positives[int((n - 1) * 0.25)]
+        q2 = positives[int((n - 1) * 0.50)]
+        q3 = positives[int((n - 1) * 0.75)]
+    else:
+        q1 = q2 = q3 = 0.0
+
+    cells: list[list[int]] = []
+    max_col = 0
+    total_seconds = 0.0
+    for moment, total in parsed:
+        total_seconds += total
+        if total <= 0.0:
+            level = 0
+        elif total <= q1:
+            level = 1
+        elif total <= q2:
+            level = 2
+        elif total <= q3:
+            level = 3
+        else:
+            level = 4
+        col = (moment - first).days // 7
+        cells.append([col, (moment.weekday() + 1) % 7, level])
+        max_col = max(max_col, col)
+
+    return {
+        "cells": cells,
+        "cols": max_col + 1,
+        "start": first.isoformat(),
+        "total_seconds": total_seconds,
+        "days_count": len(parsed),
+    }
+
+
+def fetch_wakatime_profile(user_id: str) -> dict[str, Any]:
+    """Метаданные публичного профиля: ник, разрешённый диапазон и флаг share_last_year_days."""
+    api_id = clean_waka_id(user_id)
     if not api_id:
         raise RuntimeError("invalid wakatime id")
     payload = http_get_json(WAKATIME_USER_URL.format(user_id=api_id))
     data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, dict):
-        return ""
-    return str(data.get("username") or "").strip()
+        return {"username": "", "range": "", "share_days": True}
+    share_days = data.get("share_last_year_days")
+    return {
+        "username": str(data.get("username") or "").strip(),
+        "range": str(data.get("public_profile_time_range") or "").strip(),
+        "share_days": True if share_days is None else bool(share_days),
+    }
+
+
+def fetch_wakatime_user(user_id: str) -> str:
+    """Ник публичного профиля: для надписи и ссылки на wakatime.com/@<ник>."""
+    return str(fetch_wakatime_profile(user_id).get("username") or "")
+
+
+def fetch_wakatime_days(user_id: str) -> dict | None:
+    """Календарная активность за год (/insights/days/public). При закрытии возвращает None."""
+    api_id = clean_waka_id(user_id)
+    if not api_id:
+        return None
+    try:
+        payload = http_get_json(WAKATIME_DAYS_URL.format(user_id=api_id))
+    except Exception:
+        return None
+    return parse_days(payload)
 
 
 def fetch_wakatime_stats(user_id: str) -> dict:
-    """Статистика публичного профиля WakaTime.
+    """Статистика и календарная хитмапа публичного профиля WakaTime.
 
-    Публичный профиль отдаёт только разрешённый им диапазон (запрос чужого
-    диапазона — 400), а закрытый профиль — 404: тогда WakatimeProfileError.
+    Сначала читает профиль (ник, разрешённый диапазон и share_last_year_days),
+    чтобы не перебирать лишние диапазоны. Закрытый профиль (404) -> WakatimeProfileError.
     """
-    api_id = dashed_waka_id(user_id)
+    api_id = clean_waka_id(user_id)
     if not api_id:
         raise RuntimeError("invalid wakatime id")
-    last_exc: Exception | None = None
+
+    username = ""
+    preferred_range = ""
+    share_days = True
+    try:
+        profile = fetch_wakatime_profile(api_id)
+        username = str(profile.get("username") or "")
+        preferred_range = str(profile.get("range") or "")
+        share_days = bool(profile.get("share_days", True))
+    except RuntimeError as exc:
+        if "HTTP 404" in str(exc):
+            raise WakatimeProfileError("wakatime profile is not public") from None
+    except Exception:
+        pass
+
+    ranges: list[str] = []
+    if preferred_range:
+        ranges.append(preferred_range)
     for rng in WAKATIME_RANGES:
+        if rng not in ranges:
+            ranges.append(rng)
+
+    stats: dict | None = None
+    last_exc: Exception | None = None
+    for rng in ranges:
         try:
             payload = http_get_json(WAKATIME_STATS_URL.format(user_id=api_id) + "/" + rng)
         except RuntimeError as exc:
@@ -121,16 +230,31 @@ def fetch_wakatime_stats(user_id: str) -> dict:
                 raise WakatimeProfileError("wakatime profile is not public") from None
             last_exc = exc
             continue  # 400: диапазон не разрешён профилем — пробуем следующий
-        data = parse_stats(payload)
-        if data is None:
+        parsed = parse_stats(payload)
+        if parsed is None:
             last_exc = RuntimeError("empty wakatime stats")
             continue
-        try:
-            data["username"] = fetch_wakatime_user(api_id)
-        except Exception:
-            data["username"] = ""
-        return data
-    raise last_exc or RuntimeError("empty wakatime stats")
+        stats = parsed
+        break
+
+    heatmap = fetch_wakatime_days(api_id) if share_days else None
+    if stats is None:
+        if heatmap is None:
+            raise last_exc or RuntimeError("empty wakatime stats")
+        days_count = max(1, int(heatmap.get("days_count") or 365))
+        total_sec = float(heatmap.get("total_seconds") or 0.0)
+        stats = {
+            "total_seconds": total_sec,
+            "daily_average": total_sec / days_count,
+            "languages": [],
+            "is_up_to_date": True,
+            "ts": int(time.time()),
+        }
+
+    stats["username"] = username
+    if heatmap is not None:
+        stats["heatmap"] = heatmap
+    return stats
 
 
 def langs_string(langs: list[dict]) -> str:

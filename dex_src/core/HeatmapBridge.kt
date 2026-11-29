@@ -64,8 +64,8 @@ object HeatmapBridge {
     }
 
     @JvmStatic
-    fun setViewMode(view: String) {
-        core?.setViewMode(view)
+    fun setViewMode(ghView: String, wkView: String) {
+        core?.setViewMode(ghView, wkView)
     }
 
     @JvmStatic
@@ -75,8 +75,14 @@ object HeatmapBridge {
         totalText: String,
         dailyText: String,
         langs: String,
+        cols: String,
+        levels: String,
+        start: String,
+        palette: String,
+        view: String,
+        wakaId: String,
     ) {
-        core?.setWakatime(dialogId, login, totalText, dailyText, langs)
+        core?.setWakatime(dialogId, login, totalText, dailyText, langs, cols, levels, start, palette, view, wakaId)
     }
 
     @JvmStatic
@@ -90,8 +96,13 @@ object HeatmapBridge {
     }
 
     @JvmStatic
-    fun setAppearance(shape: String, labels: String) {
-        core?.setAppearance(shape, labels)
+    fun setProfilePrefs(dialogId: String, cardOrder: String, wakaDisplay: String, ghView: String, wkView: String) {
+        core?.setProfilePrefs(dialogId, cardOrder, wakaDisplay, ghView, wkView)
+    }
+
+    @JvmStatic
+    fun clearProfilePrefs(dialogId: String) {
+        core?.clearProfilePrefs(dialogId)
     }
 
     /** Обратный канал: Python передаёт java.lang.Runnable, который HeatmapHook дёргает по зажатию. */
@@ -99,5 +110,18 @@ object HeatmapBridge {
     fun setEditListener(listener: Runnable?) {
         core?.setEditListener(listener)
     }
+
+    /** Иконка сервиса из res/svg, отрендеренная elyx в Bitmap на стороне Python. */
+    @JvmStatic
+    fun setServiceIcon(name: String, icon: android.graphics.Bitmap?) {
+        core?.setServiceIcon(name, icon)
+    }
+
+    /** View зажатой карточки для нативного попапа; null, если его уже выкинул GC. */
+    @JvmStatic
+    fun getEditAnchor(): android.view.View? = core?.getEditAnchor()
+
+    @JvmStatic
+    fun getEditTarget(): String = core?.getEditTarget() ?: ""
 
 }

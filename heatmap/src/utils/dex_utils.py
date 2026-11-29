@@ -8,25 +8,91 @@ from ..utils.log_utils import log_event, log_once
 VIEW_AUTO = "auto"
 VIEW_MODES = ("auto", "large", "compact", "full")
 
-# Порядок карточек в профиле и внешний вид хитмапы (глобальные настройки плагина).
+# Порядок карточек в профиле и режим карточки WakaTime.
 CARD_ORDERS = ("github_first", "wakatime_first")
-SHAPES = ("round", "square")
-LABELS_MODES = ("full", "months", "none")
+WAKA_DISPLAY_MODES = ("both", "heatmap", "stats")
 
 ENTRY_CLASS = "non.feature.ghheatmap.core.HeatmapBridge"
 DEX_ASSET_CANDIDATES = ("dex/gh_heatmap.dex", "gh_heatmap.dex")
+
+
+def res_path(rel: str) -> str | None:
+    """Абсолютный путь к файлу из res/ распакованного плагина.
+
+    Работает там, где `__file__` entry-модуля пуст (main.py его не имеет,
+    а этот модуль — имеет): так же резолвится DEX-фолбэк.
+    """
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        base = os.path.normpath(os.path.join(here, "..", ".."))
+        candidate = os.path.join(base, "res", *rel.split("/"))
+        return candidate if os.path.exists(candidate) else None
+    except Exception:
+        return None
+
+
+def load_svg_bitmap(rel: str, width: int = 96, height: int = 96) -> Any:
+    """SVG из res/ -> Bitmap через elyx (SvgHelper). Вызывать из этого модуля:
+    фасад elyx и __file__ на устройстве живут только в пакетных модулях плагина,
+    а не в entry-модуле main.py."""
+    try:
+        from elyx import assets as _assets
+    except Exception:
+        _assets = None
+    if _assets is not None:
+        for key in (rel, rel.removesuffix(".svg")):
+            try:
+                asset = _assets.get(key)
+            except Exception:
+                asset = None
+            if asset is None:
+                continue
+            try:
+                return asset.to_svg_bitmap(width=width, height=height)
+            except Exception:
+                break
+    try:
+        from elyx import Asset
+
+        path = res_path(rel)
+        if path is not None:
+            return Asset.from_path(path).to_svg_bitmap(width=width, height=height)
+    except Exception:
+        pass
+    return None
+
+
+def debug_res_layout() -> str:
+    """Одна диагностическая строка: откуда грузится res/ на устройстве."""
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        base = os.path.normpath(os.path.join(here, "..", ".."))
+        parts = [f"__file__={__file__}"]
+        for cand in (os.path.join(base, "res"), os.path.join(base, "res", "svg")):
+            try:
+                parts.append(f"{cand}=[{','.join(sorted(os.listdir(cand)))[:200]}]")
+            except Exception as exc:
+                parts.append(f"{cand} ERR {type(exc).__name__}")
+        return " ".join(parts)
+    except Exception as exc:
+        return f"diag {exc!r}"
+
 
 # SDK find_class() adapts numeric wrappers, so ids and counts travel as strings.
 SIG_LOAD = ("java.lang.ClassLoader",)
 SIG_UNLOAD = ()
 SIG_SET_HEATMAP = ("java.lang.String",) * 9
 SIG_CLEAR_HEATMAP = ("java.lang.String",)
-SIG_SET_VIEW_MODE = ("java.lang.String",)
-SIG_SET_WAKATIME = ("java.lang.String",) * 5
+SIG_SET_VIEW_MODE = ("java.lang.String", "java.lang.String")
+SIG_SET_WAKATIME = ("java.lang.String",) * 11
 SIG_CLEAR_WAKATIME = ("java.lang.String",)
 SIG_SET_CARD_ORDER = ("java.lang.String",)
-SIG_SET_APPEARANCE = ("java.lang.String", "java.lang.String")
+SIG_SET_PROFILE_PREFS = ("java.lang.String",) * 5
+SIG_CLEAR_PROFILE_PREFS = ("java.lang.String",)
 SIG_SET_EDIT_LISTENER = ("java.lang.Runnable",)
+SIG_SET_SERVICE_ICON = ("java.lang.String", "android.graphics.Bitmap")
+SIG_GET_EDIT_TARGET = ()
+SIG_GET_EDIT_ANCHOR = ()
 
 
 class NativeBridge:
@@ -99,6 +165,7 @@ class NativeBridge:
                     continue
                 data = self._asset_to_bytes(asset)
                 if data and len(data) > 112 and data[:4] == b"dex\n":
+                    self._log(f"dex via elyx.assets:{name}")
                     return data
 
         try:
@@ -110,6 +177,7 @@ class NativeBridge:
                     with open(cand, "rb") as handle:
                         data = handle.read()
                     if data[:4] == b"dex\n":
+                        self._log(f"dex via file:{cand}")
                         return data
         except Exception:
             pass
@@ -235,11 +303,13 @@ class NativeBridge:
         except Exception as exc:
             self._fail("clearHeatmap", exc)
 
-    def set_view_mode(self, view: str) -> None:
+    def set_view_mode(self, gh_view: str, wk_view: str | None = None) -> None:
         if not self.is_loaded():
             return
+        if wk_view is None:
+            wk_view = gh_view
         try:
-            self._invoke("setViewMode", SIG_SET_VIEW_MODE, (str(view),))
+            self._invoke("setViewMode", SIG_SET_VIEW_MODE, (str(gh_view), str(wk_view)))
         except Exception as exc:
             self._fail("setViewMode", exc)
 
@@ -250,6 +320,12 @@ class NativeBridge:
         total_text: str,
         daily_text: str,
         langs: str,
+        cols: int = 0,
+        levels: str = "",
+        start: str = "",
+        palette: str = "",
+        view: str = VIEW_AUTO,
+        waka_id: str = "",
     ) -> None:
         if not self.is_loaded():
             self._log_once("set-waka-skip", "set_wakatime skipped: not loaded")
@@ -264,6 +340,12 @@ class NativeBridge:
                     str(total_text),
                     str(daily_text),
                     str(langs),
+                    str(cols),
+                    str(levels),
+                    str(start),
+                    str(palette),
+                    str(view),
+                    str(waka_id),
                 ),
             )
         except Exception as exc:
@@ -285,23 +367,71 @@ class NativeBridge:
         except Exception as exc:
             self._fail("setCardOrder", exc)
 
-    def set_appearance(self, shape: str, labels: str) -> None:
+    def set_profile_prefs(self, dialog_id: int, card_order: str, waka_display: str, gh_view: str = VIEW_AUTO, wk_view: str = VIEW_AUTO) -> None:
         if not self.is_loaded():
             return
         try:
-            self._invoke("setAppearance", SIG_SET_APPEARANCE, (str(shape), str(labels)))
+            self._invoke(
+                "setProfilePrefs",
+                SIG_SET_PROFILE_PREFS,
+                (str(dialog_id), str(card_order), str(waka_display), str(gh_view), str(wk_view)),
+            )
         except Exception as exc:
-            self._fail("setAppearance", exc)
+            self._fail("setProfilePrefs", exc)
+
+    def clear_profile_prefs(self, dialog_id: int) -> None:
+        if not self.is_loaded():
+            return
+        try:
+            self._invoke("clearProfilePrefs", SIG_CLEAR_PROFILE_PREFS, (str(dialog_id),))
+        except Exception as exc:
+            self._fail("clearProfilePrefs", exc)
 
     def set_edit_listener(self, listener: Any) -> None:
-        """listener — java.lang.Runnable (например, из utils.java.runnable)."""
+        """listener — java.lang.Runnable (например, android_utils.R)."""
         if not self.is_loaded():
             self._log_once("edit-skip", "set_edit_listener skipped: not loaded")
+            return
+        if listener is None:
+            # None -> null varargs в Method.invoke: «Wrong number of arguments; expected 1, got 0».
+            self._log_once("edit-none", "set_edit_listener skipped: no listener")
             return
         try:
             self._invoke("setEditListener", SIG_SET_EDIT_LISTENER, (listener,))
         except Exception as exc:
             self._fail("setEditListener", exc)
+
+    def set_service_icon(self, name: str, bitmap: Any) -> None:
+        """Иконка сервиса для заголовка карточки: Bitmap сыплется в DEX как есть."""
+        if not self.is_loaded():
+            return
+        if bitmap is None:
+            return
+        try:
+            self._invoke("setServiceIcon", SIG_SET_SERVICE_ICON, (str(name), bitmap))
+        except Exception as exc:
+            self._fail("setServiceIcon", exc)
+
+    def get_edit_target(self) -> tuple[int, str]:
+        if not self.is_loaded():
+            return 0, ""
+        try:
+            raw = str(self._invoke("getEditTarget", SIG_GET_EDIT_TARGET, ()) or "")
+            did_str, _, kind = raw.partition("|")
+            return int(did_str or 0), kind
+        except Exception as exc:
+            self._fail("getEditTarget", exc)
+            return 0, ""
+
+    def get_edit_anchor(self) -> Any:
+        """View зажатой карточки (android.view.View) или None."""
+        if not self.is_loaded():
+            return None
+        try:
+            return self._invoke("getEditAnchor", SIG_GET_EDIT_ANCHOR, ())
+        except Exception as exc:
+            self._fail("getEditAnchor", exc)
+            return None
 
     def _resolve(self, method_name: str, signature: tuple[str, ...]) -> Any:
         cache_key = (method_name, signature)
