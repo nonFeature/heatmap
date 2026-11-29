@@ -1,0 +1,3 @@
+from typing import Any, Callable
+
+def dynamic_proxy(iface: Any) -> Callable[[type], type]: ...

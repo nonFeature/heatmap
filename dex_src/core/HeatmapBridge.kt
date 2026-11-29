@@ -68,4 +68,36 @@ object HeatmapBridge {
         core?.setViewMode(view)
     }
 
+    @JvmStatic
+    fun setWakatime(
+        dialogId: String,
+        login: String,
+        totalText: String,
+        dailyText: String,
+        langs: String,
+    ) {
+        core?.setWakatime(dialogId, login, totalText, dailyText, langs)
+    }
+
+    @JvmStatic
+    fun clearWakatime(dialogId: String) {
+        core?.clearWakatime(dialogId)
+    }
+
+    @JvmStatic
+    fun setCardOrder(order: String) {
+        core?.setCardOrder(order)
+    }
+
+    @JvmStatic
+    fun setAppearance(shape: String, labels: String) {
+        core?.setAppearance(shape, labels)
+    }
+
+    /** Обратный канал: Python передаёт java.lang.Runnable, который HeatmapHook дёргает по зажатию. */
+    @JvmStatic
+    fun setEditListener(listener: Runnable?) {
+        core?.setEditListener(listener)
+    }
+
 }

@@ -6,7 +6,7 @@ from typing import Any
 import client_utils
 from org.telegram.tgnet import TLRPC
 
-INLINE_BOT = "nonHeatbot"
+INLINE_BOT = "testnonHeatbot"
 INLINE_TIMEOUT = 10.0
 RESOLVE_TTL = 24 * 3600
 RESOLVE_MISS_TTL = 600

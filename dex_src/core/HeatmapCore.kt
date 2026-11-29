@@ -56,4 +56,30 @@ class HeatmapCore {
         HeatmapHook.setViewMode(view)
     }
 
+    fun setWakatime(
+        dialogId: String,
+        login: String,
+        totalText: String,
+        dailyText: String,
+        langs: String,
+    ) {
+        HeatmapHook.setWakatime(dialogId, login, totalText, dailyText, langs)
+    }
+
+    fun clearWakatime(dialogId: String) {
+        HeatmapHook.clearWakatime(dialogId)
+    }
+
+    fun setCardOrder(order: String) {
+        HeatmapHook.setCardOrder(order)
+    }
+
+    fun setAppearance(shape: String, labels: String) {
+        HeatmapHook.setAppearance(shape, labels)
+    }
+
+    fun setEditListener(listener: Runnable?) {
+        HeatmapHook.setEditListener(listener)
+    }
+
 }

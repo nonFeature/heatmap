@@ -34,9 +34,11 @@ object HeatmapHook {
 
     private const val ROW_TYPE = 200
     private const val SECTION_TYPE = 201
+    private const val WAKA_TYPE = 202
     private const val PROFILE_ACTIVITY = "org.telegram.ui.ProfileActivity"
     private const val ITEM_ID = 200
     private const val SECTION_ITEM_ID = 201
+    private const val WAKA_ITEM_ID = 202
     private val EXTRA_ROW_FIELDS = setOf(
         "helpSectionCell",
         "botPermissionsHeader",
@@ -57,13 +59,26 @@ object HeatmapHook {
         val view: String,
     )
 
+    /** Карточка WakaTime: все строки приходят готовыми из Python, Kotlin только рисует. */
+    class WakaRowData(
+        val login: String,
+        val totalText: String,
+        val dailyText: String,
+        val langs: String,
+    )
+
     private val rows = HashMap<Long, RowData>()
+    private val wakaRows = HashMap<Long, WakaRowData>()
     private val localUnhooks = ArrayList<XC_MethodHook.Unhook>()
     private val ownIndex = WeakHashMap<Any, Int>()
+    private val ownWakaIndex = WeakHashMap<Any, Int>()
     private val ownSectionIndex = WeakHashMap<Any, Int>()
     private val prevOwnIndex = WeakHashMap<Any, Int>()
+    private val prevWakaIndex = WeakHashMap<Any, Int>()
+    private val prevSectionIndex = WeakHashMap<Any, Int>()
     private val activeAdapters = Collections.newSetFromMap(WeakHashMap<Any, Boolean>())
     private val hostViews = WeakHashMap<Any, MutableSet<WeakReference<HeatmapRowView>>>()
+    private val wakaHostViews = WeakHashMap<Any, MutableSet<WeakReference<WakatimeRowView>>>()
     private var rowFieldCache: List<Field>? = null
     private val rowFieldCacheLock = Any()
     private val TOP_BLOCK_CHAIN = arrayOf("channelRow", "channelDividerRow", "nowPlayingRow", "nowPlayingSectionRow")
@@ -143,6 +158,103 @@ object HeatmapHook {
         if (changed) {
             notifyAdapter(null)
         }
+    }
+
+    /** Порядок карточек: «github_first» — GitHub сверху, «wakatime_first» — WakaTime сверху. */
+    @Volatile
+    private var cardOrder: String = "github_first"
+
+    /** Колбэк редактирования по зажатию: приходит из Python как java.lang.Runnable. */
+    @Volatile
+    private var editListener: Runnable? = null
+
+    @JvmStatic
+    fun setCardOrder(order: String) {
+        val normalized = if (order.trim().equals("wakatime_first", true)) "wakatime_first" else "github_first"
+        if (cardOrder == normalized) return
+        cardOrder = normalized
+        // Слот-структура меняется — нужен полный пересчёт, обычный notifyItemChanged не годится.
+        notifyAdapter(null, force = true)
+    }
+
+    @JvmStatic
+    fun setAppearance(shape: String, labels: String) {
+        val square = shape.trim().equals("square", true)
+        val mode = labels.trim().lowercase().let { if (it in setOf("full", "months", "none")) it else "full" }
+        val changedSquare = HeatmapRowView.squareCells != square
+        HeatmapRowView.squareCells = square
+        val changedLabels = HeatmapRowView.labelsMode != mode
+        HeatmapRowView.labelsMode = mode
+        if (changedSquare || changedLabels) {
+            // Живые вью должны пересчитать лейаут: сбрасываем их кеш и перерисовываем.
+            val views = synchronized(hostViews) {
+                val out = ArrayList<HeatmapRowView>()
+                for (set in hostViews.values) {
+                    for (ref in set) {
+                        ref.get()?.let { out.add(it) }
+                    }
+                }
+                out
+            }
+            for (v in views) {
+                try {
+                    v.onAppearanceChanged()
+                } catch (_: Throwable) {}
+            }
+            notifyAdapter(null)
+        }
+    }
+
+    @JvmStatic
+    fun setWakatime(
+        dialogId: String,
+        login: String,
+        totalText: String,
+        dailyText: String,
+        langs: String,
+    ) {
+        val id = dialogId.trim().toLongOrNull()
+        if (id == null) {
+            HeatmapDebug.log("setWakatime: bad dialogId '$dialogId'")
+            return
+        }
+        if (totalText.isEmpty() || login.isEmpty()) {
+            clearWakatime(dialogId)
+            return
+        }
+        val previous = synchronized(wakaRows) { wakaRows[id] }
+        if (previous != null &&
+            previous.totalText == totalText &&
+            previous.dailyText == dailyText &&
+            previous.langs == langs
+        ) {
+            return
+        }
+        synchronized(wakaRows) { wakaRows[id] = WakaRowData(login, totalText, dailyText, langs) }
+        notifyAdapter(id)
+    }
+
+    @JvmStatic
+    fun clearWakatime(dialogId: String) {
+        val id = dialogId.trim().toLongOrNull() ?: return
+        synchronized(wakaRows) { wakaRows.remove(id) } ?: return
+        notifyAdapter(id)
+    }
+
+    /** Зовётся из long-press в карточках: единственный обратный канал в Python. */
+    @JvmStatic
+    fun requestEdit() {
+        val listener = editListener ?: return
+        try {
+            listener.run()
+        } catch (t: Throwable) {
+            HeatmapDebug.logOnce("edit-err", "requestEdit: ${t.javaClass.simpleName}: ${t.message}")
+        }
+    }
+
+    @JvmStatic
+    fun setEditListener(listener: Runnable?) {
+        editListener = listener
     }
 
     @JvmStatic
@@ -236,9 +348,12 @@ object HeatmapHook {
                     val position = param.args[0] as? Int ?: return
                     val outer = outerOf(param.thisObject) ?: return
                     val own = ownIndexFor(outer)
+                    val ownWaka = ownWakaIndexFor(outer)
                     val ownSection = ownSectionFor(outer)
                     if (own >= 0 && position == own) {
                         param.result = ROW_TYPE
+                    } else if (ownWaka >= 0 && position == ownWaka) {
+                        param.result = WAKA_TYPE
                     } else if (ownSection >= 0 && position == ownSection) {
                         param.result = SECTION_TYPE
                     }
@@ -256,7 +371,7 @@ object HeatmapHook {
                 } catch (_: Throwable) {
                     null
                 }
-                if (viewType == ROW_TYPE || viewType == SECTION_TYPE) {
+                if (viewType == ROW_TYPE || viewType == SECTION_TYPE || viewType == WAKA_TYPE) {
                     param.result = false
                 }
             }
@@ -280,10 +395,16 @@ object HeatmapHook {
                         }
                         return
                     }
-                    if (viewType != ROW_TYPE) return
+                    if (viewType != ROW_TYPE && viewType != WAKA_TYPE) return
                     val ctor = holderCtor ?: return
                     val ctx = contextOf(param.thisObject, param.args[0] as? ViewGroup) ?: return
                     val outer = outerOf(param.thisObject)
+                    if (viewType == WAKA_TYPE) {
+                        val wakaView = WakatimeRowView(ctx)
+                        registerWakaHostView(outer, wakaView)
+                        param.result = ctor.newInstance(wakaView)
+                        return
+                    }
                     val row = HeatmapRowView(ctx)
                     registerHostView(outer, row)
                     param.result = ctor.newInstance(row)
@@ -302,8 +423,23 @@ object HeatmapHook {
                     val outer = outerOf(param.thisObject) ?: return
                     if (holderCtor == null) return
                     val at = ownIndexFor(outer)
-                    if (at < 0) return
+                    val atWaka = ownWakaIndexFor(outer)
+                    if (at < 0 && atWaka < 0) return
                     if (position == ownSectionFor(outer)) {
+                        param.result = null
+                        return
+                    }
+                    if (position == atWaka) {
+                        val dialogId = dialogIdOf(outer)
+                        val holder = param.args[0]
+                        val itemView = ReflectionCache.getFieldValue(holder, "itemView") as? WakatimeRowView
+                        if (itemView != null) {
+                            registerWakaHostView(outer, itemView)
+                            bindWakaView(itemView, dialogId, outer)
+                        } else {
+                            HeatmapDebug.logOnce("bind-miss-waka", "bind holder=${holder?.javaClass?.simpleName} is not WakatimeRowView")
+                            scheduleRebuild(dialogId)
+                        }
                         param.result = null
                         return
                     }
@@ -355,11 +491,31 @@ object HeatmapHook {
                 v.releaseResources()
             } catch (_: Throwable) {}
         }
+        val allWakaViews = synchronized(wakaHostViews) {
+            val out = ArrayList<WakatimeRowView>()
+            for (set in wakaHostViews.values) {
+                for (ref in set) {
+                    ref.get()?.let { out.add(it) }
+                }
+            }
+            wakaHostViews.clear()
+            out
+        }
+        for (v in allWakaViews) {
+            try {
+                v.releaseResources()
+            } catch (_: Throwable) {}
+        }
         synchronized(rows) { rows.clear() }
+        synchronized(wakaRows) { wakaRows.clear() }
         synchronized(activeAdapters) { activeAdapters.clear() }
         synchronized(ownIndex) { ownIndex.clear() }
+        synchronized(ownWakaIndex) { ownWakaIndex.clear() }
         synchronized(ownSectionIndex) { ownSectionIndex.clear() }
         synchronized(prevOwnIndex) { prevOwnIndex.clear() }
+        synchronized(prevWakaIndex) { prevWakaIndex.clear() }
+        synchronized(prevSectionIndex) { prevSectionIndex.clear() }
+        editListener = null
         synchronized(rowFieldCacheLock) { rowFieldCache = null }
         holderCtor = null
         sectionCtor = null
@@ -432,6 +588,7 @@ object HeatmapHook {
 
     private fun refreshHostColors(host: Any?) {
         if (host == null) return
+        refreshWakaHostColors(host)
         val views = synchronized(hostViews) {
             val set = hostViews[host] ?: return
             val out = ArrayList<HeatmapRowView>(set.size)
@@ -458,8 +615,11 @@ object HeatmapHook {
     private fun destroyHostViews(host: Any?) {
         if (host == null) return
         synchronized(ownIndex) { ownIndex.remove(host) }
+        synchronized(ownWakaIndex) { ownWakaIndex.remove(host) }
         synchronized(ownSectionIndex) { ownSectionIndex.remove(host) }
         synchronized(prevOwnIndex) { prevOwnIndex.remove(host) }
+        synchronized(prevWakaIndex) { prevWakaIndex.remove(host) }
+        synchronized(prevSectionIndex) { prevSectionIndex.remove(host) }
         val views = synchronized(hostViews) {
             val set = hostViews.remove(host) ?: return
             val out = ArrayList<HeatmapRowView>(set.size)
@@ -469,6 +629,19 @@ object HeatmapHook {
             out
         }
         for (v in views) {
+            try {
+                v.releaseResources()
+            } catch (_: Throwable) {}
+        }
+        val wakaViews = synchronized(wakaHostViews) {
+            val set = wakaHostViews.remove(host) ?: return
+            val out = ArrayList<WakatimeRowView>(set.size)
+            for (ref in set) {
+                ref.get()?.let { out.add(it) }
+            }
+            out
+        }
+        for (v in wakaViews) {
             try {
                 v.releaseResources()
             } catch (_: Throwable) {}
@@ -502,6 +675,55 @@ object HeatmapHook {
             view.bind(host, data?.login, null, 0, "", "")
         } else {
             view.bind(host, data.login, data.levels, data.cols, data.caption, data.palette, data.start, data.view)
+        }
+    }
+
+    private fun bindWakaView(view: WakatimeRowView, dialogId: Long, host: Any?) {
+        val data = synchronized(wakaRows) { wakaRows[dialogId] }
+        if (data == null) {
+            view.bind(host, null, "", "", "")
+        } else {
+            view.bind(host, data.login, data.totalText, data.dailyText, data.langs)
+        }
+    }
+
+    private fun registerWakaHostView(host: Any?, view: WakatimeRowView) {
+        if (host == null) return
+        synchronized(wakaHostViews) {
+            val set = wakaHostViews.getOrPut(host) { HashSet() }
+            val iter = set.iterator()
+            while (iter.hasNext()) {
+                val existing = iter.next().get()
+                if (existing == null || existing === view) {
+                    iter.remove()
+                }
+            }
+            set.add(WeakReference(view))
+        }
+    }
+
+    private fun refreshWakaHostColors(host: Any?) {
+        if (host == null) return
+        val views = synchronized(wakaHostViews) {
+            val set = wakaHostViews[host] ?: return
+            val out = ArrayList<WakatimeRowView>(set.size)
+            val iter = set.iterator()
+            while (iter.hasNext()) {
+                val v = iter.next().get()
+                if (v == null) {
+                    iter.remove()
+                } else {
+                    out.add(v)
+                }
+            }
+            out
+        }
+        for (v in views) {
+            try {
+                v.updateThemeColors()
+            } catch (t: Throwable) {
+                HeatmapDebug.logOnce("waka-color-err", "updateThemeColors: ${t.javaClass.simpleName}")
+            }
         }
     }
 
@@ -589,8 +811,10 @@ object HeatmapHook {
     }
 
     @JvmStatic
-    fun openGithub(context: Context, login: String) {
-        val url = "https://github.com/$login"
+    fun openGithub(context: Context, login: String) = openUrl(context, "https://github.com/$login")
+
+    @JvmStatic
+    fun openUrl(context: Context, url: String) {
         val loader = classLoader ?: context.classLoader
         val browser = ReflectionCache.findClass("org.telegram.messenger.browser.Browser", loader)
         if (browser == null) {
@@ -654,7 +878,7 @@ object HeatmapHook {
         }
     }
 
-    private fun notifyAdapter(targetDialogId: Long? = null) {
+    private fun notifyAdapter(targetDialogId: Long? = null, force: Boolean = false) {
         val candidates = synchronized(activeAdapters) {
             val list = ArrayList<Any>(activeAdapters.size)
             for (adapter in activeAdapters) {
@@ -682,16 +906,23 @@ object HeatmapHook {
                             continue
                         }
                         val own = ownIndexFor(outer)
-                        val hasSlot = own >= 0
-                        val shouldHaveSlot = hasRowData(dialogId)
-                        if (hasSlot != shouldHaveSlot) {
+                        val ownWaka = ownWakaIndexFor(outer)
+                        val hasSlot = own >= 0 || ownWaka >= 0
+                        val shouldHaveSlot = hasRowData(dialogId) || hasWakaData(dialogId)
+                        if (force || hasSlot != shouldHaveSlot) {
                             if (!updateListAnimated(outer)) {
                                 ReflectionCache.getMethod(outer.javaClass, "updateRowsIds")?.invoke(outer)
                                 ReflectionCache.getMethod(adapter.javaClass, "notifyDataSetChanged")?.invoke(adapter)
                             }
                         } else if (hasSlot) {
-                            ReflectionCache.getMethod(adapter.javaClass, "notifyItemChanged", Int::class.javaPrimitiveType)
-                                ?.invoke(adapter, own)
+                            if (own >= 0) {
+                                ReflectionCache.getMethod(adapter.javaClass, "notifyItemChanged", Int::class.javaPrimitiveType)
+                                    ?.invoke(adapter, own)
+                            }
+                            if (ownWaka >= 0 && ownWaka != own) {
+                                ReflectionCache.getMethod(adapter.javaClass, "notifyItemChanged", Int::class.javaPrimitiveType)
+                                    ?.invoke(adapter, ownWaka)
+                            }
                         }
                     } catch (t: Throwable) {
                         HeatmapDebug.logOnce("notify-err", "notify: ${t.javaClass.simpleName}: ${t.message}")
@@ -726,20 +957,24 @@ object HeatmapHook {
         if (!name.endsWith("ProfileActivity\$DiffCallback")) return
         val activity = activityOf(callback) ?: return
         val newIndex = ownIndexFor(activity)
+        val newWakaIndex = ownWakaIndexFor(activity)
+        val newSectionIndex = ownSectionFor(activity)
         val oldIndex = synchronized(prevOwnIndex) { prevOwnIndex[activity] ?: -1 }
-        if (newIndex < 0 && oldIndex < 0) return
+        val oldWakaIndex = synchronized(prevWakaIndex) { prevWakaIndex[activity] ?: -1 }
+        val oldSectionIndex = synchronized(prevSectionIndex) { prevSectionIndex[activity] ?: -1 }
+        if (newSectionIndex < 0 && oldSectionIndex < 0 && oldIndex < 0) return
         try {
-            if (newIndex >= 0) {
-                (ReflectionCache.getFieldValue(callback, "newPositionToItem") as? SparseIntArray)?.let {
-                    it.put(newIndex, ITEM_ID)
-                    it.put(newIndex + 1, SECTION_ITEM_ID)
-                }
+            val newMap = ReflectionCache.getFieldValue(callback, "newPositionToItem") as? SparseIntArray
+            if (newMap != null) {
+                if (newIndex >= 0) newMap.put(newIndex, ITEM_ID)
+                if (newWakaIndex >= 0) newMap.put(newWakaIndex, WAKA_ITEM_ID)
+                if (newSectionIndex >= 0) newMap.put(newSectionIndex, SECTION_ITEM_ID)
             }
-            if (oldIndex >= 0) {
-                (ReflectionCache.getFieldValue(callback, "oldPositionToItem") as? SparseIntArray)?.let {
-                    it.put(oldIndex, ITEM_ID)
-                    it.put(oldIndex + 1, SECTION_ITEM_ID)
-                }
+            val oldMap = ReflectionCache.getFieldValue(callback, "oldPositionToItem") as? SparseIntArray
+            if (oldMap != null) {
+                if (oldIndex >= 0) oldMap.put(oldIndex, ITEM_ID)
+                if (oldWakaIndex >= 0) oldMap.put(oldWakaIndex, WAKA_ITEM_ID)
+                if (oldSectionIndex >= 0) oldMap.put(oldSectionIndex, SECTION_ITEM_ID)
             }
         } catch (t: Throwable) {
             HeatmapDebug.logOnce("diff-err", "tagOwnItem: ${t.javaClass.simpleName}: ${t.message}")
@@ -769,6 +1004,11 @@ object HeatmapHook {
         if (dialogId <= 0L) return false
         val data = synchronized(rows) { rows[dialogId] } ?: return false
         return data.cols > 0 && data.levels.isNotEmpty()
+    }
+
+    private fun hasWakaData(dialogId: Long): Boolean {
+        if (dialogId <= 0L) return false
+        return synchronized(wakaRows) { wakaRows[dialogId] } != null
     }
 
     private fun isSettingsProfile(activity: Any): Boolean {
@@ -820,24 +1060,50 @@ object HeatmapHook {
             val rowCount = (ReflectionCache.getFieldValue(activity, "rowCount") as? Int) ?: return
             if (rowCount <= 0) return
             val previousOwn = ownIndexFor(activity)
+            val previousWaka = ownWakaIndexFor(activity)
+            val previousSection = ownSectionFor(activity)
             val dialogId = dialogIdOf(activity)
-            if (!isEligibleProfile(activity, dialogId) || !hasRowData(dialogId)) {
+            val gh = hasRowData(dialogId)
+            val waka = hasWakaData(dialogId)
+            if (!isEligibleProfile(activity, dialogId) || (!gh && !waka)) {
                 synchronized(ownIndex) { ownIndex.remove(activity) }
+                synchronized(ownWakaIndex) { ownWakaIndex.remove(activity) }
                 synchronized(ownSectionIndex) { ownSectionIndex.remove(activity) }
                 synchronized(prevOwnIndex) { prevOwnIndex[activity] = previousOwn }
+                synchronized(prevWakaIndex) { prevWakaIndex[activity] = previousWaka }
+                synchronized(prevSectionIndex) { prevSectionIndex[activity] = previousSection }
                 return
             }
+            val wakaFirst = cardOrder.equals("wakatime_first", true) && gh && waka
+            val cardSlots = (if (gh) 1 else 0) + (if (waka) 1 else 0)
             val at = slotIndex(activity, rowCount)
             for (f in rowFields()) {
                 val value = f.getInt(activity)
                 if (value in at..rowCount) {
-                    f.setInt(activity, value + 2)
+                    f.setInt(activity, value + 1 + cardSlots)
                 }
             }
-            ReflectionCache.getField(activity.javaClass, "rowCount")?.setInt(activity, rowCount + 2)
-            synchronized(ownIndex) { ownIndex[activity] = at }
-            synchronized(ownSectionIndex) { ownSectionIndex[activity] = at + 1 }
+            ReflectionCache.getField(activity.javaClass, "rowCount")?.setInt(activity, rowCount + 1 + cardSlots)
+            var cursor = at
+            val ghIndex: Int
+            val wakaIndex: Int
+            if (wakaFirst) {
+                wakaIndex = cursor
+                cursor++
+                ghIndex = cursor
+                cursor++
+            } else {
+                ghIndex = if (gh) cursor else -1
+                if (gh) cursor++
+                wakaIndex = if (waka) cursor else -1
+                if (waka) cursor++
+            }
+            synchronized(ownIndex) { ownIndex[activity] = ghIndex }
+            synchronized(ownWakaIndex) { ownWakaIndex[activity] = wakaIndex }
+            synchronized(ownSectionIndex) { ownSectionIndex[activity] = cursor }
             synchronized(prevOwnIndex) { prevOwnIndex[activity] = previousOwn }
+            synchronized(prevWakaIndex) { prevWakaIndex[activity] = previousWaka }
+            synchronized(prevSectionIndex) { prevSectionIndex[activity] = previousSection }
         } catch (t: Throwable) {
             HeatmapDebug.logOnce("ownslot-err", "applyOwnSlot: ${t.javaClass.simpleName}: ${t.message}")
         }
@@ -851,6 +1117,11 @@ object HeatmapHook {
     private fun ownIndexFor(outer: Any?): Int {
         if (outer == null) return -1
         return synchronized(ownIndex) { ownIndex[outer] ?: -1 }
+    }
+
+    private fun ownWakaIndexFor(outer: Any?): Int {
+        if (outer == null) return -1
+        return synchronized(ownWakaIndex) { ownWakaIndex[outer] ?: -1 }
     }
 
     /**

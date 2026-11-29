@@ -8,6 +8,11 @@ from ..utils.log_utils import log_event, log_once
 VIEW_AUTO = "auto"
 VIEW_MODES = ("auto", "large", "compact", "full")
 
+# Порядок карточек в профиле и внешний вид хитмапы (глобальные настройки плагина).
+CARD_ORDERS = ("github_first", "wakatime_first")
+SHAPES = ("round", "square")
+LABELS_MODES = ("full", "months", "none")
+
 ENTRY_CLASS = "non.feature.ghheatmap.core.HeatmapBridge"
 DEX_ASSET_CANDIDATES = ("dex/gh_heatmap.dex", "gh_heatmap.dex")
 
@@ -17,6 +22,11 @@ SIG_UNLOAD = ()
 SIG_SET_HEATMAP = ("java.lang.String",) * 9
 SIG_CLEAR_HEATMAP = ("java.lang.String",)
 SIG_SET_VIEW_MODE = ("java.lang.String",)
+SIG_SET_WAKATIME = ("java.lang.String",) * 5
+SIG_CLEAR_WAKATIME = ("java.lang.String",)
+SIG_SET_CARD_ORDER = ("java.lang.String",)
+SIG_SET_APPEARANCE = ("java.lang.String", "java.lang.String")
+SIG_SET_EDIT_LISTENER = ("java.lang.Runnable",)
 
 
 class NativeBridge:
@@ -232,6 +242,66 @@ class NativeBridge:
             self._invoke("setViewMode", SIG_SET_VIEW_MODE, (str(view),))
         except Exception as exc:
             self._fail("setViewMode", exc)
+
+    def set_wakatime(
+        self,
+        dialog_id: int,
+        login: str,
+        total_text: str,
+        daily_text: str,
+        langs: str,
+    ) -> None:
+        if not self.is_loaded():
+            self._log_once("set-waka-skip", "set_wakatime skipped: not loaded")
+            return
+        try:
+            self._invoke(
+                "setWakatime",
+                SIG_SET_WAKATIME,
+                (
+                    str(dialog_id),
+                    str(login),
+                    str(total_text),
+                    str(daily_text),
+                    str(langs),
+                ),
+            )
+        except Exception as exc:
+            self._fail("setWakatime", exc)
+
+    def clear_wakatime(self, dialog_id: int) -> None:
+        if not self.is_loaded():
+            return
+        try:
+            self._invoke("clearWakatime", SIG_CLEAR_WAKATIME, (str(dialog_id),))
+        except Exception as exc:
+            self._fail("clearWakatime", exc)
+
+    def set_card_order(self, order: str) -> None:
+        if not self.is_loaded():
+            return
+        try:
+            self._invoke("setCardOrder", SIG_SET_CARD_ORDER, (str(order),))
+        except Exception as exc:
+            self._fail("setCardOrder", exc)
+
+    def set_appearance(self, shape: str, labels: str) -> None:
+        if not self.is_loaded():
+            return
+        try:
+            self._invoke("setAppearance", SIG_SET_APPEARANCE, (str(shape), str(labels)))
+        except Exception as exc:
+            self._fail("setAppearance", exc)
+
+    def set_edit_listener(self, listener: Any) -> None:
+        """listener — java.lang.Runnable (например, из utils.java.runnable)."""
+        if not self.is_loaded():
+            self._log_once("edit-skip", "set_edit_listener skipped: not loaded")
+            return
+        try:
+            self._invoke("setEditListener", SIG_SET_EDIT_LISTENER, (listener,))
+        except Exception as exc:
+            self._fail("setEditListener", exc)
 
     def _resolve(self, method_name: str, signature: tuple[str, ...]) -> Any:
         cache_key = (method_name, signature)

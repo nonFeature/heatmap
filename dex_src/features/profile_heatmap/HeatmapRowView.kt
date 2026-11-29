@@ -266,6 +266,13 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
         return true
     }
 
+    override fun performLongClick(): Boolean {
+        super.performLongClick()
+        // Индивидуальность: редакт предлагается ТОЛЬКО по зажатию, не по тапу.
+        HeatmapHook.requestEdit()
+        return true
+    }
+
     private fun rowHeight(): Float = padTop + headerHeight + headerGap + layoutMonth +
         ROWS * layoutCell + (ROWS - 1) * layoutGap + padBottom
 
@@ -328,18 +335,38 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
                 labels = true
             }
         }
-        val gutter = if (labels) weekdayWidth else 0f
-        if (mode != layout || cell != layoutCell || gap != layoutGap || month != layoutMonth || labels != layoutLabels) {
+        val labelMode = Companion.labelsMode
+        val effLabels = when (labelMode) {
+            "none" -> false
+            "months" -> false
+            else -> labels
+        }
+        val effMonth = when (labelMode) {
+            "none" -> 0f
+            "months" -> if (month <= 0f) largeMonth else month
+            else -> month
+        }
+        val gutter = if (effLabels) weekdayWidth else 0f
+        if (mode != layout || cell != layoutCell || gap != layoutGap || effMonth != layoutMonth || effLabels != layoutLabels) {
             layout = mode
             layoutCell = cell
             layoutGap = gap
-            layoutMonth = month
-            layoutLabels = labels
+            layoutMonth = effMonth
+            layoutLabels = effLabels
             layoutGutter = gutter
-            strip.setMetrics(cell, gap, month, labels)
+            strip.setMetrics(cell, gap, effMonth, effMonth > 0f)
             // Start at the latest weeks (right edge) for both scrollable layouts (LARGE and FULL).
             pendingScrollEnd = true
         }
+    }
+
+    fun onAppearanceChanged() {
+        // Индивидуализация: сбрасываем кеш лейаута, чтобы resolveLayout() пересчитал
+        // подписи и месяцы под новые значения squareCells/labelsMode.
+        layoutLabels = !layoutLabels
+        layoutMonth = -1f
+        requestLayout()
+        invalidate()
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -499,6 +526,7 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
         private var moved = false
         private var trackingTap = false
         private var pressedByTap = false
+        private var longPressConsumed = false
         private var lastScrollUptimeMs = 0L
         private var pendingScrollToken = 0
 
@@ -508,6 +536,23 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
                 this@HeatmapRowView.drawableHotspotChanged(downX + left, downY + top)
                 this@HeatmapRowView.isPressed = true
             }
+        }
+
+        // Редакт карточек — только по зажатию: зажатие без прокрутки открывает настройки,
+        // тап остаётся штатным действием (открытие профиля GitHub).
+        private val pendingLongPressRunnable = Runnable {
+            if (trackingTap && !moved && isAttachedToWindow) {
+                longPressConsumed = true
+                trackingTap = false
+                removeCallbacks(pendingPressRunnable)
+                cancelPendingPress()
+                this@HeatmapRowView.isPressed = false
+                this@HeatmapRowView.performLongClick()
+            }
+        }
+
+        private fun cancelPendingLongPress() {
+            removeCallbacks(pendingLongPressRunnable)
         }
 
         init {
@@ -623,11 +668,13 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
                     downScrollX = scrollX
                     moved = false
                     pressedByTap = false
+                    longPressConsumed = false
                     val wasScrollingRecently = SystemClock.uptimeMillis() - lastScrollUptimeMs < 80L
                     val handled = super.onTouchEvent(ev)
                     trackingTap = handled && !wasScrollingRecently
                     if (trackingTap) {
                         postDelayed(pendingPressRunnable, tapTimeout)
+                        postDelayed(pendingLongPressRunnable, ViewConfiguration.getLongPressTimeout().toLong())
                     }
                     return handled
                 }
@@ -636,6 +683,7 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
                     val dy = abs(ev.y - downY)
                     if (dx > pressCancelSlop || dy > pressCancelSlop) {
                         removeCallbacks(pendingPressRunnable)
+                        cancelPendingLongPress()
                     }
                     if (!moved && (dx > touchSlop || dy > touchSlop)) {
                         moved = true
@@ -645,6 +693,15 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
                 }
                 MotionEvent.ACTION_UP -> {
                     removeCallbacks(pendingPressRunnable)
+                    cancelPendingLongPress()
+                    if (longPressConsumed) {
+                        // Long-press уже отработал (открыл редакт) — не трактуем подъём пальца как тап.
+                        longPressConsumed = false
+                        trackingTap = false
+                        moved = false
+                        cancelPendingPress()
+                        return super.onTouchEvent(ev)
+                    }
                     val handled = super.onTouchEvent(ev)
                     val isTap = trackingTap && !moved && abs(scrollX - downScrollX) <= 2 &&
                         ev.x in 0f..width.toFloat() && ev.y in 0f..height.toFloat()
@@ -662,6 +719,8 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     cancelPendingPress()
+                    cancelPendingLongPress()
+                    longPressConsumed = false
                     trackingTap = false
                     moved = false
                     return super.onTouchEvent(ev)
@@ -673,6 +732,16 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
 
     companion object {
         private val ACCENT_STEPS = floatArrayOf(0.0f, 0.32f, 0.56f, 0.78f, 1.0f)
+
+        // Индивидуализация внешнего вида: квадратные клетки и режим подписей.
+        // Меняются только из HeatmapHook.setAppearance(); @Volatile, т.к. пишутся из моста.
+        @Volatile
+        @JvmStatic
+        var squareCells = false
+
+        @Volatile
+        @JvmStatic
+        var labelsMode: String = "full"
 
         private val DEFAULT_DARK = intArrayOf(
             Color.parseColor("#2d333b"),
@@ -772,12 +841,14 @@ private class HeatmapStripView(
     fun monthBarHeight(): Float = if (showMonths) monthHeight else 0f
 
     fun setMetrics(cell: Float, gap: Float, monthHeight: Float, showMonths: Boolean) {
-        if (this.cell == cell && this.gap == gap && this.monthHeight == monthHeight && this.showMonths == showMonths) return
+        val square = HeatmapRowView.squareCells
+        val radius = if (square) 0f else (cell * 0.1f).coerceAtLeast(dp(1f))
+        if (this.cell == cell && this.gap == gap && this.monthHeight == monthHeight && this.showMonths == showMonths && this.radius == radius) return
         this.cell = cell
         this.gap = gap
         this.monthHeight = monthHeight
         this.showMonths = showMonths
-        this.radius = (cell * 0.1f).coerceAtLeast(dp(1f))
+        this.radius = radius
         monthsView.visibility = if (showMonths) VISIBLE else GONE
         monthsView.rebuild(cols, cell, gap, showMonths)
         invalidateColumns()
