@@ -104,6 +104,7 @@ object HeatmapHook {
     private var outerField: Field? = null
     private var themeClass: Class<*>? = null
     private var resourcesProviderClass: Class<*>? = null
+    private var exteraConfigClass: Class<*>? = null
     private var getDialogIdMethod: Method? = null
     private var lastAdapter: WeakReference<Any>? = null
     private var classLoader: ClassLoader? = null
@@ -204,11 +205,18 @@ object HeatmapHook {
     private fun effectiveWkView(dialogId: Long): String =
         synchronized(profilePrefs) { profilePrefs[dialogId]?.wkView } ?: defaultWkView
 
+    private fun ghNeedsDivider(dialogId: Long): Boolean =
+        hasRowData(dialogId) && hasWakaData(dialogId) && !effectiveOrder(dialogId).equals("wakatime_first", true)
+
+    private fun wakaNeedsDivider(dialogId: Long): Boolean =
+        hasRowData(dialogId) && hasWakaData(dialogId) && effectiveOrder(dialogId).equals("wakatime_first", true)
+
     @JvmStatic
     fun setCardOrder(order: String) {
         val normalized = normalizeOrder(order)
         if (cardOrder == normalized) return
         cardOrder = normalized
+        refreshLiveAppearance(targetDialogId = null)
         // Слот-структура меняется — нужен полный пересчёт, обычный notifyItemChanged не годится.
         notifyAdapter(null, force = true)
     }
@@ -277,6 +285,7 @@ object HeatmapHook {
         for ((did, v) in ghViews) {
             try {
                 v.setViewMode(effectiveGhView(did))
+                v.setNeedsDivider(ghNeedsDivider(did))
             } catch (_: Throwable) {}
         }
         val wkViews = synchronized(wakaHostViews) {
@@ -294,6 +303,7 @@ object HeatmapHook {
             try {
                 v.setDisplayMode(effectiveWakaDisplay(did))
                 v.setViewMode(effectiveWkView(did))
+                v.setNeedsDivider(wakaNeedsDivider(did))
             } catch (_: Throwable) {}
         }
     }
@@ -386,6 +396,7 @@ object HeatmapHook {
         classLoader = cl
         themeClass = ReflectionCache.findClass("org.telegram.ui.ActionBar.Theme", cl)
         resourcesProviderClass = ReflectionCache.findClass("org.telegram.ui.ActionBar.Theme\$ResourcesProvider", cl)
+        exteraConfigClass = ReflectionCache.findClass("com.exteragram.messenger.ExteraConfig", cl)
 
         val adapterClass = ReflectionCache.findClass("$PROFILE_ACTIVITY\$ListAdapter", cl)
         if (adapterClass == null) {
@@ -651,6 +662,7 @@ object HeatmapHook {
         outerField = null
         themeClass = null
         resourcesProviderClass = null
+        exteraConfigClass = null
         getDialogIdMethod = null
         lastAdapter = null
         classLoader = null
@@ -841,10 +853,11 @@ object HeatmapHook {
     private fun bindView(view: HeatmapRowView, dialogId: Long, host: Any?) {
         val data = synchronized(rows) { rows[dialogId] }
         val ghView = effectiveGhView(dialogId)
+        val divider = ghNeedsDivider(dialogId)
         if (data == null || data.cols <= 0 || data.levels.isEmpty()) {
-            view.bind(host, data?.login, null, 0, "", "", "", ghView)
+            view.bind(host, data?.login, null, 0, "", "", "", ghView, divider)
         } else {
-            view.bind(host, data.login, data.levels, data.cols, data.caption, data.palette, data.start, ghView)
+            view.bind(host, data.login, data.levels, data.cols, data.caption, data.palette, data.start, ghView, divider)
         }
     }
 
@@ -852,12 +865,13 @@ object HeatmapHook {
         val data = synchronized(wakaRows) { wakaRows[dialogId] }
         val display = effectiveWakaDisplay(dialogId)
         val wkView = effectiveWkView(dialogId)
+        val divider = wakaNeedsDivider(dialogId)
         if (data == null) {
-            view.bind(host, null, "", "", "", 0, "", "", "", wkView, display, "")
+            view.bind(host, null, "", "", "", 0, "", "", "", wkView, display, "", divider)
         } else {
             view.bind(
                 host, data.login, data.totalText, data.dailyText, data.langs,
-                data.cols, data.levels, data.start, data.palette, wkView, display, data.wakaId,
+                data.cols, data.levels, data.start, data.palette, wkView, display, data.wakaId, divider,
             )
         }
     }
@@ -937,6 +951,35 @@ object HeatmapHook {
             HeatmapDebug.logOnce("bold-face", "bold(): ${t.javaClass.simpleName}")
             null
         }
+    }
+
+    @JvmStatic
+    fun isLineDividerStyle(): Boolean {
+        val cfg = exteraConfigClass ?: return false
+        return try {
+            val style = ReflectionCache.getMethod(cfg, "getDividerStyle")?.invoke(null) ?: return false
+            (style as? Enum<*>)?.name == "LINE" || style.toString() == "LINE"
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    fun dividerLineColor(host: Any? = null): Int {
+        val theme = themeClass ?: return 0
+        val rp = resourcesProviderOf(host)
+        val rpClass = resourcesProviderClass
+        if (rpClass != null) {
+            try {
+                val getDividerColor = ReflectionCache.getMethod(theme, "getDividerColor", rpClass)
+                if (getDividerColor != null) {
+                    val color = getDividerColor.invoke(null, rp) as? Int
+                    if (color != null && color != 0) return color
+                }
+            } catch (_: Throwable) {}
+        }
+        return themeColor("key_divider", host)
     }
 
     @JvmStatic
@@ -1056,14 +1099,18 @@ object HeatmapHook {
                         }
                         val own = ownIndexFor(outer)
                         val ownWaka = ownWakaIndexFor(outer)
-                        val hasSlot = own >= 0 || ownWaka >= 0
-                        val shouldHaveSlot = hasRowData(dialogId) || hasWakaData(dialogId)
-                        if (force || hasSlot != shouldHaveSlot) {
+                        val hasGhSlot = own >= 0
+                        val hasWakaSlot = ownWaka >= 0
+                        val shouldHaveGh = hasRowData(dialogId)
+                        val shouldHaveWaka = hasWakaData(dialogId)
+                        val slotShapeChanged = hasGhSlot != shouldHaveGh || hasWakaSlot != shouldHaveWaka
+                        if (force || slotShapeChanged) {
+                            refreshLiveAppearance(targetDialogId = dialogId)
                             if (!updateListAnimated(outer)) {
                                 ReflectionCache.getMethod(outer.javaClass, "updateRowsIds")?.invoke(outer)
                                 ReflectionCache.getMethod(adapter.javaClass, "notifyDataSetChanged")?.invoke(adapter)
                             }
-                        } else if (hasSlot) {
+                        } else if (hasGhSlot || hasWakaSlot) {
                             if (own >= 0) {
                                 ReflectionCache.getMethod(adapter.javaClass, "notifyItemChanged", Int::class.javaPrimitiveType)
                                     ?.invoke(adapter, own)

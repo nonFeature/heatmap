@@ -75,6 +75,7 @@ class WakatimeRowView(context: Context) : FrameLayout(context) {
     }
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val dotRect = RectF()
+    private val bottomDividerPaint = Paint()
     private val weekdayNames = DateFormatSymbols(Locale.getDefault()).shortWeekdays
     private val weekdayWidth = computeWeekdayWidth()
 
@@ -108,6 +109,9 @@ class WakatimeRowView(context: Context) : FrameLayout(context) {
     private var totalColor = 0
     private var bodyColor = 0
     private var dividerColor = 0
+    private var needsDivider = false
+    private var showLineDivider = false
+    private var bottomDividerColor = 0
     private var titleFace: Typeface? = null
     private var pendingColorRefresh = false
 
@@ -150,6 +154,7 @@ class WakatimeRowView(context: Context) : FrameLayout(context) {
         view: String = "auto",
         display: String = "both",
         wakaId: String = "",
+        needsDivider: Boolean = false,
     ) {
         if (host != null) this.host = host
 
@@ -171,6 +176,7 @@ class WakatimeRowView(context: Context) : FrameLayout(context) {
         this.paletteSpec = paletteSpec
         this.viewMode = view
         this.displayMode = normalizedDisplay
+        this.needsDivider = needsDivider
 
         titleFace = HeatmapHook.boldTypeface()
         pendingColorRefresh = false
@@ -215,6 +221,12 @@ class WakatimeRowView(context: Context) : FrameLayout(context) {
         invalidate()
     }
 
+    fun setNeedsDivider(needs: Boolean) {
+        if (this.needsDivider == needs) return
+        this.needsDivider = needs
+        invalidate()
+    }
+
     fun refreshThemeColors() {
         if (!isAttachedToWindow) {
             pendingColorRefresh = true
@@ -234,6 +246,8 @@ class WakatimeRowView(context: Context) : FrameLayout(context) {
         val prevTitle = titleColor
         val prevTotal = totalColor
         val prevBody = bodyColor
+        val prevShowLine = showLineDivider
+        val prevBottomDivider = bottomDividerColor
         val prevPalette = palette
 
         cardBgColor = HeatmapHook.themeColor("key_windowBackgroundWhite", host)
@@ -241,6 +255,8 @@ class WakatimeRowView(context: Context) : FrameLayout(context) {
         totalColor = HeatmapHook.primaryTextColor(host)
         bodyColor = HeatmapHook.secondaryTextColor(host)
         dividerColor = HeatmapHook.themeColor("key_divider", host)
+        showLineDivider = HeatmapHook.isLineDividerStyle()
+        bottomDividerColor = if (showLineDivider) HeatmapHook.dividerLineColor(host) else 0
         if (totalColor == 0) totalColor = Color.BLACK
         if (titleColor == 0) titleColor = totalColor
         if (bodyColor == 0) bodyColor = Color.GRAY
@@ -258,6 +274,8 @@ class WakatimeRowView(context: Context) : FrameLayout(context) {
             prevTitle != titleColor ||
             prevTotal != totalColor ||
             prevBody != bodyColor ||
+            prevShowLine != showLineDivider ||
+            prevBottomDivider != bottomDividerColor ||
             !prevPalette.contentEquals(resolved)
     }
 
@@ -446,7 +464,7 @@ class WakatimeRowView(context: Context) : FrameLayout(context) {
         val showFooter = shouldShowFooter()
         val baseline = padTop + headerHeight * 0.75f
 
-        val rightHeader = if (showGrid) totalText else login?.let { "@$it" }.orEmpty()
+        val rightHeader = if (showGrid) totalText else ""
         var reservedRight = 0f
         if (rightHeader.isNotEmpty()) {
             captionPaint.typeface = Typeface.DEFAULT
@@ -460,7 +478,7 @@ class WakatimeRowView(context: Context) : FrameLayout(context) {
             }
         }
 
-        val leftHeader = if (showGrid && login != null) "WakaTime · @$login" else "WakaTime"
+        val leftHeader = login?.takeIf { it.isNotEmpty() } ?: "WakaTime"
         titlePaint.typeface = titleFace ?: Typeface.DEFAULT_BOLD
         titlePaint.textSize = titleSize
         titlePaint.color = if (titleColor != 0) titleColor else Color.BLACK
@@ -479,6 +497,10 @@ class WakatimeRowView(context: Context) : FrameLayout(context) {
             y += headerGap + gridHeight + footerGap
         } else {
             y += headerGap
+        }
+        if (needsDivider && showLineDivider && bottomDividerColor != 0 && height > 0) {
+            bottomDividerPaint.color = bottomDividerColor
+            canvas.drawRect(padX, height - 1f, width - padX, height.toFloat(), bottomDividerPaint)
         }
         if (!showFooter) return
 
@@ -547,7 +569,11 @@ class WakatimeRowView(context: Context) : FrameLayout(context) {
 
     internal fun onCardClick() {
         // Профиль открывается и по UUID: wakatime.com/@<uuid> редиректит на @ник.
-        val handle = login?.takeIf { it.isNotEmpty() } ?: wakaId.takeIf { it.isNotEmpty() } ?: return
+        val raw = login?.takeIf { it.isNotEmpty() }
+        val handle = when {
+            raw != null && raw.startsWith("@") && raw.length > 1 -> raw.substring(1)
+            else -> wakaId.takeIf { it.isNotEmpty() } ?: return
+        }
         val target = HeatmapHook.activityContextOf(host) ?: context
         HeatmapHook.openUrl(target, "https://wakatime.com/@$handle")
     }

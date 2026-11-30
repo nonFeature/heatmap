@@ -6,13 +6,14 @@ from typing import Any
 import requests
 
 WAKATIME_STATS_URL = "https://wakatime.com/api/v1/users/{user_id}/stats"
+WAKATIME_ALL_TIME_URL = "https://wakatime.com/api/v1/users/{user_id}/all_time_since_today"
 WAKATIME_USER_URL = "https://wakatime.com/api/v1/users/{user_id}"
 WAKATIME_DAYS_URL = "https://wakatime.com/api/v1/users/{user_id}/insights/days/public"
 HTTP_TIMEOUT = 10
 
-# Диапазоны пробуются от широкого к узкому: публичный профиль WakaTime
-# разрешает только свой диапазон, остальные отдают 400.
-WAKATIME_RANGES = ("last_year", "all_time", "last_6_months", "last_30_days", "last_7_days")
+# Сначала пробуем всё время, затем разрешённый профилем диапазон и более узкие окна:
+# публичный профиль WakaTime может отдавать 400 на неразрешённый диапазон в /stats.
+WAKATIME_RANGES = ("all_time", "last_year", "last_6_months", "last_30_days", "last_7_days")
 
 
 class WakatimeProfileError(RuntimeError):
@@ -155,17 +156,22 @@ def parse_days(payload: dict) -> dict | None:
 
 
 def fetch_wakatime_profile(user_id: str) -> dict[str, Any]:
-    """Метаданные публичного профиля: ник, разрешённый диапазон и флаг share_last_year_days."""
+    """Метаданные публичного профиля: ник, имя, разрешённый диапазон и флаг share_last_year_days."""
     api_id = clean_waka_id(user_id)
     if not api_id:
         raise RuntimeError("invalid wakatime id")
     payload = http_get_json(WAKATIME_USER_URL.format(user_id=api_id))
     data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, dict):
-        return {"username": "", "range": "", "share_days": True}
+        return {"username": "", "display_name": "", "range": "", "share_days": True}
     share_days = data.get("share_last_year_days")
+    username = str(data.get("username") or "").strip().lstrip("@")
+    display_name = str(data.get("display_name") or data.get("full_name") or "").strip()
+    if display_name.lower() == "anonymous user":
+        display_name = ""
     return {
-        "username": str(data.get("username") or "").strip(),
+        "username": username,
+        "display_name": display_name,
         "range": str(data.get("public_profile_time_range") or "").strip(),
         "share_days": True if share_days is None else bool(share_days),
     }
@@ -188,22 +194,44 @@ def fetch_wakatime_days(user_id: str) -> dict | None:
     return parse_days(payload)
 
 
+def fetch_wakatime_all_time(user_id: str) -> float | None:
+    """Суммарные секунды за всё время (/all_time_since_today), если доступны публично."""
+    api_id = clean_waka_id(user_id)
+    if not api_id:
+        return None
+    try:
+        payload = http_get_json(WAKATIME_ALL_TIME_URL.format(user_id=api_id))
+    except Exception:
+        return None
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        return None
+    try:
+        total = float(data.get("total_seconds") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    return total if total > 0.0 else None
+
+
 def fetch_wakatime_stats(user_id: str) -> dict:
     """Статистика и календарная хитмапа публичного профиля WakaTime.
 
-    Сначала читает профиль (ник, разрешённый диапазон и share_last_year_days),
-    чтобы не перебирать лишние диапазоны. Закрытый профиль (404) -> WakatimeProfileError.
+    Сначала пытается получить статистику за всё время (`all_time`), при 400
+    откатывается к разрешённому профилем диапазону и добирает `total_seconds`
+    через `/all_time_since_today` при доступности. Закрытый профиль (404) -> WakatimeProfileError.
     """
     api_id = clean_waka_id(user_id)
     if not api_id:
         raise RuntimeError("invalid wakatime id")
 
     username = ""
+    display_name = ""
     preferred_range = ""
     share_days = True
     try:
         profile = fetch_wakatime_profile(api_id)
         username = str(profile.get("username") or "")
+        display_name = str(profile.get("display_name") or "")
         preferred_range = str(profile.get("range") or "")
         share_days = bool(profile.get("share_days", True))
     except RuntimeError as exc:
@@ -212,8 +240,8 @@ def fetch_wakatime_stats(user_id: str) -> dict:
     except Exception:
         pass
 
-    ranges: list[str] = []
-    if preferred_range:
+    ranges: list[str] = ["all_time"]
+    if preferred_range and preferred_range not in ranges:
         ranges.append(preferred_range)
     for rng in WAKATIME_RANGES:
         if rng not in ranges:
@@ -234,6 +262,8 @@ def fetch_wakatime_stats(user_id: str) -> dict:
         if parsed is None:
             last_exc = RuntimeError("empty wakatime stats")
             continue
+        parsed["range"] = rng
+        parsed["total_range"] = rng
         stats = parsed
         break
 
@@ -248,10 +278,20 @@ def fetch_wakatime_stats(user_id: str) -> dict:
             "daily_average": total_sec / days_count,
             "languages": [],
             "is_up_to_date": True,
+            "range": "last_year",
+            "total_range": "last_year",
             "ts": int(time.time()),
         }
 
+    if stats.get("total_range") != "all_time":
+        all_time_total = fetch_wakatime_all_time(api_id)
+        if all_time_total is not None and all_time_total > 0.0:
+            stats["total_seconds"] = all_time_total
+            stats["total_range"] = "all_time"
+
     stats["username"] = username
+    if display_name:
+        stats["display_name"] = display_name
     if heatmap is not None:
         stats["heatmap"] = heatmap
     return stats

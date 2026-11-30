@@ -72,6 +72,8 @@ class HeatmapStore:
 
     @staticmethod
     def is_waka_fresh(data: dict) -> bool:
+        if not data.get("total_range"):
+            return False
         return (int(time.time()) - int(data.get("ts", 0))) <= WAKA_CACHE_TTL
 
     def clear_memory(self) -> None:

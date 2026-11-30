@@ -57,6 +57,14 @@ def _nonce() -> str:
     return str(int(time.time() * 1000))
 
 
+_WAKA_TOTAL_KEYS = {
+    "all_time": "waka_total_all_time",
+    "last_6_months": "waka_total_6m",
+    "last_30_days": "waka_total_30d",
+    "last_7_days": "waka_total_7d",
+}
+
+
 def _fmt_hours(value: float) -> str:
     """Часы для карточки WakaTime: «1 234», «12», «3,5» — без лишних знаков."""
     if value >= 100:
@@ -127,7 +135,7 @@ class GitHubHeatmapPlugin(BasePlugin):
         self.prefs_lookup = Cache()
         self.info_inflight: set[int] = set()
         self._prefs_sync_lock = threading.Lock()
-        self._prefs_sync_timer: threading.Timer | None = None
+        self._prefs_sync_seq = 0
         self._waka_stats: dict[str, dict] = {}
         self.waka_stats_inflight: set[str] = set()
         self.waka_pending: dict[str, set[int]] = {}
@@ -288,47 +296,31 @@ class GitHubHeatmapPlugin(BasePlugin):
 
                 bound = bool(str(self.get_setting(Keys.bound_login, "") or "").strip())
                 waka_bound = bool(str(self.get_setting(Keys.waka_bound, "") or "").strip())
+                waka_heatmap_on = self._read_mode(Keys.waka_display, WAKA_DISPLAY_MODES) != "stats"
                 # Настройки оформления есть только у привязанных сервисов.
                 # (icon, label, action); иконки — только где стоковая есть по смыслу.
                 menu: list[tuple[str, str, Any]] = []
                 if bound:
-                    menu.append(("", t("edit_gh_view"), lambda: self._view_mode_dialog(Keys.gh_view, t("edit_gh_view"))))
-                if waka_bound:
-                    menu.append(("", t("edit_waka_view"), lambda: self._view_mode_dialog(Keys.waka_view, t("edit_waka_view"))))
+                    menu.append(("", t("edit_gh_view"), lambda: self._view_mode_dialog(Keys.gh_view)))
+                if waka_bound and waka_heatmap_on:
+                    menu.append(("", t("edit_waka_view"), lambda: self._view_mode_dialog(Keys.waka_view)))
                 if bound and waka_bound:
                     order_opts = [(t("order_github_first"), 0), (t("order_wakatime_first"), 1)]
-                    menu.append(("", t("edit_order"), lambda: self._option_dialog(t("edit_order"), order_opts, Keys.card_order)))
+                    menu.append(("", t("edit_order"), lambda: self._option_dialog(order_opts, Keys.card_order)))
                 if waka_bound:
                     waka_opts = [(t(f"waka_display_{m}"), i) for i, m in enumerate(WAKA_DISPLAY_MODES)]
-                    menu.append(("", t("edit_waka_display"), lambda: self._option_dialog(t("edit_waka_display"), waka_opts, Keys.waka_display)))
-                menu.append(("msg_text_check", t("link_check"), self.check_link))
-                menu.append(("msg_text_check", t("waka_check"), self.check_wakatime))
-                menu.append(("msg_link2", t("edit_relink") if bound else t("link_action"), self._relink_github if bound else self.link_github))
+                    menu.append(("", t("edit_waka_display"), lambda: self._option_dialog(waka_opts, Keys.waka_display)))
+                if not bound:
+                    menu.append(("msg_link2", f"{t('link_action')} · GitHub", self.link_github))
                 menu.append(("msg_retry", t("refresh_action"), self.force_refresh))
-                # Нативный попап по зажатию, как у стоковых рядов; диалог — только фолбэк.
-                if self._show_native_options(anchor, [(icon, label, fn, None) for icon, label, fn in menu]):
-                    return
-                context = self._ui_context()
-                if context is None:
-                    return
-                builder = AlertDialogBuilder(context)
-                builder.set_title(t("edit_own_title"))
-
-                def on_pick(dialog: Any, which: int = 0) -> None:
-                    dialog.dismiss()
-                    if 0 <= which < len(menu):
-                        menu[which][2]()
-
-                builder.set_items([label for _, label, _ in menu], on_pick)
-                builder.set_cancelable(True)
-                builder.show()
+                self._show_native_options(anchor, [(icon, label, fn, None) for icon, label, fn in menu])
             except Exception as exc:
                 log_event(self, "edit", f"dialog failed {exc!r}")
 
         run_on_ui_thread(go)
 
-    def _view_mode_dialog(self, key: str, title: str) -> None:
-        self._option_dialog(title, [(t(f"view_{mode}"), i) for i, mode in enumerate(VIEW_MODES)], key)
+    def _view_mode_dialog(self, key: str) -> None:
+        self._option_dialog([(t(f"view_{mode}"), i) for i, mode in enumerate(VIEW_MODES)], key)
 
     def _copy_and_toast(self, value: str) -> None:
         self._copy_code(value)
@@ -353,9 +345,8 @@ class GitHubHeatmapPlugin(BasePlugin):
             if not isinstance(waka_id, str) or not waka_id:
                 return
             waka_data = self.store.waka_data(clean_waka_id(waka_id))
-            handle = str((waka_data or {}).get("login") or "").strip()
+            handle = str((waka_data or {}).get("username") or (waka_data or {}).get("login") or "").strip().lstrip("@")
             copy_value = handle or waka_id
-            title = f"WakaTime · @{handle}" if handle else "WakaTime"
             # Профиль открывается и по UUID: wakatime.com/@<uuid> редиректит на @ник.
             url = f"https://wakatime.com/@{handle or clean_waka_id(waka_id)}"
             open_label = t("card_open_waka")
@@ -365,7 +356,6 @@ class GitHubHeatmapPlugin(BasePlugin):
             if not handle:
                 return
             copy_value = handle
-            title = f"GitHub · @{handle}"
             url = f"https://github.com/{handle}"
             open_label = t("card_open_github")
 
@@ -376,25 +366,10 @@ class GitHubHeatmapPlugin(BasePlugin):
             ("msg_copy", t("card_copy_login"), lambda: self._copy_and_toast(copy_value)),
             ("msg_retry", t("refresh_action"), lambda: self.force_refresh(target_id)),
         ]
-        if self._show_native_options(anchor, [(icon, label, fn, None) for icon, label, fn in menu]):
-            return
-        context = self._ui_context()
-        if context is None:
-            return
-        builder = AlertDialogBuilder(context)
-        builder.set_title(title)
+        self._show_native_options(anchor, [(icon, label, fn, None) for icon, label, fn in menu])
 
-        def on_pick(dialog: Any, which: int = 0) -> None:
-            dialog.dismiss()
-            if 0 <= which < len(menu):
-                menu[which][2]()
-
-        builder.set_items([label for _, label, _ in menu], on_pick)
-        builder.set_cancelable(True)
-        builder.show()
-
-    def _option_dialog(self, title: str, options: list, key: str) -> None:
-        """Выбор варианта: нативный попап с галочкой у текущего, фолбэк — список-диалог."""
+    def _option_dialog(self, options: list, key: str) -> None:
+        """Выбор варианта: нативный попап ItemOptions с галочкой у текущего."""
 
         def go() -> None:
             try:
@@ -407,23 +382,7 @@ class GitHubHeatmapPlugin(BasePlugin):
                     pass
                 anchor = dex_bridge.get_edit_anchor()
                 items = [("", label, lambda value=value: self._edit_apply(key, value), idx == current) for idx, (label, value) in enumerate(options)]
-                if self._show_native_options(anchor, items):
-                    return
-                context = self._ui_context()
-                if context is None:
-                    return
-                builder = AlertDialogBuilder(context)
-                builder.set_title(title)
-                labels = [label for label, _ in options]
-
-                def chosen(dialog: Any, which: int = 0) -> None:
-                    dialog.dismiss()
-                    if 0 <= which < len(options):
-                        self._edit_apply(key, options[which][1])
-
-                builder.set_items(labels, chosen)
-                builder.set_cancelable(True)
-                builder.show()
+                self._show_native_options(anchor, items)
             except Exception as exc:
                 log_event(self, "edit", f"dialog failed {exc!r}")
 
@@ -439,24 +398,6 @@ class GitHubHeatmapPlugin(BasePlugin):
         self.refresh_config()
         self._apply_appearance_rerender()
         self._schedule_prefs_sync()
-
-    def _relink_github(self) -> None:
-        """Отвязывает текущий GitHub и сразу запускает новый device flow."""
-
-        def work() -> None:
-            generation = self._generation
-            try:
-                answer = ask(self.config.bot, f"d {_nonce()}")
-                kind, _, _ = parse_answer(answer)
-                if kind == "deleted":
-                    self.lookup.clear()
-                    self._set_bound("")
-            except Exception as exc:
-                log_event(self, "relink", f"unlink failed {exc!r}")
-            if self._is_alive(generation):
-                run_on_ui_thread(self.link_github)
-
-        threading.Thread(target=work, daemon=True).start()
 
     def _is_alive(self, generation: int) -> bool:
         return self._alive and generation == self._generation
@@ -645,39 +586,41 @@ class GitHubHeatmapPlugin(BasePlugin):
         self.refresh_config()
         self._apply_appearance_rerender()
 
-    def _schedule_prefs_sync(self, delay: float = 0.8) -> None:
+    def _schedule_prefs_sync(self, delay: float = 0.0) -> None:
         if not self._alive or not self.config.tos_accepted:
             return
         generation = self._generation
+        spec = serialize_prefs(self.config)
         with self._prefs_sync_lock:
-            if self._prefs_sync_timer is not None:
-                self._prefs_sync_timer.cancel()
-            timer = threading.Timer(delay, lambda: self._sync_prefs_worker(generation, notify=False))
-            timer.daemon = True
-            self._prefs_sync_timer = timer
-            timer.start()
+            self._prefs_sync_seq += 1
+            seq = self._prefs_sync_seq
+        threading.Thread(
+            target=self._sync_prefs_worker,
+            args=(generation, seq, spec),
+            daemon=True,
+        ).start()
 
-    def _sync_prefs_worker(self, generation: int, notify: bool = False) -> None:
+    def _sync_prefs_worker(self, generation: int, seq: int, spec: str) -> None:
         if not self._is_alive(generation) or not self.config.tos_accepted:
             return
-        spec = serialize_prefs(self.config)
         try:
             kind, value, _ = parse_answer(ask(self.config.bot, f"sp {spec} {_nonce()}"))
         except Exception as exc:
-            log_once(self, "prefs-sync", str(exc))
-            if notify and self._is_alive(generation):
-                self._toast(t("prefs_sync_err"), error=True)
+            log_event(self, "prefs-sync", f"FAILED: {type(exc).__name__} {exc}")
             return
         if not self._is_alive(generation):
             return
+        with self._prefs_sync_lock:
+            if seq != self._prefs_sync_seq:
+                return
         if kind == "prefs":
             my_id = self._current_user_id()
             if my_id > 0:
-                self.prefs_lookup.put(my_id, value or spec)
-            if notify:
-                self._toast(t("prefs_synced"), error=False)
-        elif notify:
-            self._toast(t("prefs_sync_err"), error=True)
+                saved = value or spec
+                self.prefs_lookup.put(my_id, saved)
+                self.store.remember_binding(my_id, prefs=saved)
+        else:
+            log_event(self, "prefs-sync", f"rejected: kind={kind} value={value}")
 
     def _apply_waka_slot(self, dialog_id: int, waka_id: str) -> None:
         with self._state_lock:
@@ -701,11 +644,15 @@ class GitHubHeatmapPlugin(BasePlugin):
         try:
             total_hours = float(stats.get("total_seconds", 0.0)) / 3600.0
             daily_hours = float(stats.get("daily_average", 0.0)) / 3600.0
-            username = str(stats.get("username") or "")
+            username = str(stats.get("username") or "").strip().lstrip("@")
+            display_name = str(stats.get("display_name") or "").strip()
+            header_label = f"@{username}" if username else display_name
         except Exception as exc:
             log_once(self, "waka-push", str(exc))
             return
-        total_text = t("waka_total", _fmt_hours(total_hours))
+        total_range = str(stats.get("total_range") or stats.get("range") or "last_year")
+        total_key = _WAKA_TOTAL_KEYS.get(total_range, "waka_total")
+        total_text = t(total_key, _fmt_hours(total_hours))
         daily_text = t("waka_daily", _fmt_hours(daily_hours))
         langs = langs_string(stats.get("languages") or [])
 
@@ -726,7 +673,7 @@ class GitHubHeatmapPlugin(BasePlugin):
 
         dex_bridge.set_wakatime(
             dialog_id,
-            username,
+            header_label,
             total_text,
             daily_text,
             langs,
@@ -850,26 +797,26 @@ class GitHubHeatmapPlugin(BasePlugin):
         run_on_ui_thread(self._apply_appearance_rerender)
         self._schedule_prefs_sync()
 
-    def gh_view_changed(self, index: Any) -> None:
+    def _apply_selector_change(self, key: str, index: Any, size: int) -> None:
+        if isinstance(index, int) and not isinstance(index, bool) and 0 <= index < size:
+            try:
+                if self.get_setting(key, None) != index:
+                    self.set_setting(key, index, reload_settings=False)
+            except Exception as exc:
+                log_once(self, f"set-{key}", str(exc))
         self._on_profile_setting_changed()
 
-    def waka_view_changed(self, index: Any) -> None:
-        self._on_profile_setting_changed()
+    def gh_view_changed(self, index: Any = None) -> None:
+        self._apply_selector_change(Keys.gh_view, index, len(VIEW_MODES))
 
-    def card_order_changed(self, index: Any) -> None:
-        self._on_profile_setting_changed()
+    def waka_view_changed(self, index: Any = None) -> None:
+        self._apply_selector_change(Keys.waka_view, index, len(VIEW_MODES))
 
-    def waka_display_changed(self, index: Any) -> None:
-        self._on_profile_setting_changed()
+    def card_order_changed(self, index: Any = None) -> None:
+        self._apply_selector_change(Keys.card_order, index, len(CARD_ORDERS))
 
-    def sync_prefs_now(self, *_args: Any, **_kwargs: Any) -> None:
-        try:
-            self.set_setting(Keys.prefs_customized, True, reload_settings=False)
-        except Exception:
-            pass
-        self.refresh_config()
-        generation = self._generation
-        threading.Thread(target=self._sync_prefs_worker, args=(generation, True), daemon=True).start()
+    def waka_display_changed(self, index: Any = None) -> None:
+        self._apply_selector_change(Keys.waka_display, index, len(WAKA_DISPLAY_MODES))
 
     def _set_waka_bound(self, waka_id: str) -> None:
         try:
@@ -1450,9 +1397,7 @@ class GitHubHeatmapPlugin(BasePlugin):
         self._generation += 1
         self._stop_autorefresh()
         with self._prefs_sync_lock:
-            if self._prefs_sync_timer is not None:
-                self._prefs_sync_timer.cancel()
-                self._prefs_sync_timer = None
+            self._prefs_sync_seq += 1
         if self._link_stop is not None:
             self._link_stop.set()
             self._link_stop = None

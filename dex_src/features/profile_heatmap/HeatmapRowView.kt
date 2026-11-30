@@ -70,6 +70,7 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val iconRect = RectF()
     private val captionPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val bottomDividerPaint = Paint()
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = labelSize
         textAlign = Paint.Align.LEFT
@@ -101,6 +102,9 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
     private var titleColor = 0
     private var captionColor = 0
     private var labelColor = 0
+    private var needsDivider = false
+    private var showLineDivider = false
+    private var bottomDividerColor = 0
     private var lastPaletteRebuildMs = 0L
     private var pendingColorRefresh = false
     private var titleFace: Typeface? = null
@@ -141,6 +145,7 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
         paletteSpec: String,
         start: String = "",
         view: String = "auto",
+        needsDivider: Boolean = false,
     ) {
         if (host != null) this.host = host
 
@@ -157,6 +162,7 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
         this.paletteSpec = paletteSpec
         this.start = start
         this.viewMode = view
+        this.needsDivider = needsDivider
 
         titleFace = HeatmapHook.boldTypeface()
         pendingColorRefresh = false
@@ -203,12 +209,16 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
         val prevBg = cardBgColor
         val prevTitle = titleColor
         val prevCaption = captionColor
+        val prevShowLine = showLineDivider
+        val prevBottomDivider = bottomDividerColor
         val prevPalette = palette
 
         cardBgColor = HeatmapHook.themeColor("key_windowBackgroundWhite", host)
         titleColor = HeatmapHook.primaryTextColor(host)
         captionColor = HeatmapHook.secondaryTextColor(host)
         labelColor = captionColor
+        showLineDivider = HeatmapHook.isLineDividerStyle()
+        bottomDividerColor = if (showLineDivider) HeatmapHook.dividerLineColor(host) else 0
         scroll.setMonthFadeColor(cardBgColor)
 
         val resolved = resolveThemePalette(host, paletteSpec)
@@ -217,6 +227,8 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
         return prevBg != cardBgColor ||
             prevTitle != titleColor ||
             prevCaption != captionColor ||
+            prevShowLine != showLineDivider ||
+            prevBottomDivider != bottomDividerColor ||
             !prevPalette.contentEquals(resolved)
     }
 
@@ -334,6 +346,12 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
         invalidate()
     }
 
+    fun setNeedsDivider(needs: Boolean) {
+        if (this.needsDivider == needs) return
+        this.needsDivider = needs
+        invalidate()
+    }
+
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         if (scroll.visibility != VISIBLE) return
         val contentLeft = (padX + layoutGutter).toInt()
@@ -437,6 +455,10 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
         }
 
         drawWeekdayLabels(canvas)
+        if (needsDivider && showLineDivider && bottomDividerColor != 0 && height > 0) {
+            bottomDividerPaint.color = bottomDividerColor
+            canvas.drawRect(padX, height - 1f, width - padX, height.toFloat(), bottomDividerPaint)
+        }
     }
 
     /** Иконка сервиса слева от заголовка, тонируется в цвет текста. Возвращает занятую ширину. */
