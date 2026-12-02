@@ -80,8 +80,16 @@ class HeatmapCore {
         HeatmapHook.setCardOrder(order)
     }
 
-    fun setProfilePrefs(dialogId: String, cardOrder: String, wakaDisplay: String, ghView: String, wkView: String) {
-        HeatmapHook.setProfilePrefs(dialogId, cardOrder, wakaDisplay, ghView, wkView)
+    fun setProfilePrefs(
+        dialogId: String,
+        cardOrder: String,
+        wakaDisplay: String,
+        ghView: String,
+        wkView: String,
+        ghPalette: String,
+        wkPalette: String,
+    ) {
+        HeatmapHook.setProfilePrefs(dialogId, cardOrder, wakaDisplay, ghView, wkView, ghPalette, wkPalette)
     }
 
     fun clearProfilePrefs(dialogId: String) {

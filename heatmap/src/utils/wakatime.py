@@ -87,7 +87,7 @@ def parse_stats(payload: dict) -> dict | None:
 
 
 def parse_days(payload: dict) -> dict | None:
-    """Разбирает /insights/days/public в сетку уровня 0..4 (по аналогии с GitHub)."""
+    """Разбирает /insights/days/public в сетку уровня 0..5: 0 — пусто, 1..5 — активность."""
     data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, dict):
         return None
@@ -121,11 +121,12 @@ def parse_days(payload: dict) -> dict | None:
     positives = sorted(total for _, total in parsed if total > 0.0)
     if positives:
         n = len(positives)
-        q1 = positives[int((n - 1) * 0.25)]
-        q2 = positives[int((n - 1) * 0.50)]
-        q3 = positives[int((n - 1) * 0.75)]
+        q1 = positives[int((n - 1) * 0.20)]
+        q2 = positives[int((n - 1) * 0.40)]
+        q3 = positives[int((n - 1) * 0.60)]
+        q4 = positives[int((n - 1) * 0.80)]
     else:
-        q1 = q2 = q3 = 0.0
+        q1 = q2 = q3 = q4 = 0.0
 
     cells: list[list[int]] = []
     max_col = 0
@@ -140,8 +141,10 @@ def parse_days(payload: dict) -> dict | None:
             level = 2
         elif total <= q3:
             level = 3
-        else:
+        elif total <= q4:
             level = 4
+        else:
+            level = 5
         col = (moment - first).days // 7
         cells.append([col, (moment.weekday() + 1) % 7, level])
         max_col = max(max_col, col)

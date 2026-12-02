@@ -96,8 +96,16 @@ object HeatmapBridge {
     }
 
     @JvmStatic
-    fun setProfilePrefs(dialogId: String, cardOrder: String, wakaDisplay: String, ghView: String, wkView: String) {
-        core?.setProfilePrefs(dialogId, cardOrder, wakaDisplay, ghView, wkView)
+    fun setProfilePrefs(
+        dialogId: String,
+        cardOrder: String,
+        wakaDisplay: String,
+        ghView: String,
+        wkView: String,
+        ghPalette: String,
+        wkPalette: String,
+    ) {
+        core?.setProfilePrefs(dialogId, cardOrder, wakaDisplay, ghView, wkView, ghPalette, wkPalette)
     }
 
     @JvmStatic

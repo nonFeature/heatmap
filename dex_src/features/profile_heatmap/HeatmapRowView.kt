@@ -108,6 +108,7 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
     private var lastPaletteRebuildMs = 0L
     private var pendingColorRefresh = false
     private var titleFace: Typeface? = null
+    private var paletteAnimator: ValueAnimator? = null
 
     /** Height is animated between 0 and the full row, so rows below slide instead of jumping. */
     private var curHeight = 0f
@@ -149,17 +150,19 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
     ) {
         if (host != null) this.host = host
 
+        // "service" из prefs означает «цвет этого сервиса»; GitHub — зелёный.
+        val spec = if (paletteSpec == "service") "service:gh" else paletteSpec
         val modeChanged = this.viewMode != view
         val firstData = this.levels.isNullOrEmpty() && !levels.isNullOrEmpty()
         val shapeChanged = this.cols != 0 && (this.cols != cols || this.start != start)
-        val dataChanged = this.levels != levels || this.cols != cols || this.start != start || this.paletteSpec != paletteSpec
+        val dataChanged = this.levels != levels || this.cols != cols || this.start != start || this.paletteSpec != spec
         if (firstData || shapeChanged || modeChanged) pendingScrollEnd = true
 
         this.login = login
         this.levels = levels
         this.cols = cols
         this.caption = caption
-        this.paletteSpec = paletteSpec
+        this.paletteSpec = spec
         this.start = start
         this.viewMode = view
         this.needsDivider = needsDivider
@@ -167,6 +170,13 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
         titleFace = HeatmapHook.boldTypeface()
         pendingColorRefresh = false
         val paletteUpdated = updateThemeColors()
+        // Контур только когда музыкальная палитра реально нашлась; пока грузится — обычная заливка.
+        // В дебажном Profile color design монохром важнее контура.
+        strip.setZeroStyle(
+            !HeatmapHook.isDebugProfileColors(host) &&
+                spec.equals("music", ignoreCase = true) &&
+                HeatmapHook.musicCoverPalette(host) != null
+        )
 
         val hasData = !levels.isNullOrEmpty()
         val hadPrevData = hadData
@@ -179,9 +189,18 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
         if (dataChanged || paletteUpdated) {
             strip.bind(levels ?: "", cols, palette, start, if (labelColor != 0) labelColor else Color.GRAY)
         }
+        if (modeChanged && hadPrevData && hasData) pulseGrid()
 
         requestLayout()
         invalidate()
+    }
+
+    /** Короткий фейд при смене типа графика, чтобы клетки не прыгали сухим скачком. */
+    private fun pulseGrid() {
+        if (!strip.isAttachedToWindow) return
+        strip.animate().cancel()
+        strip.alpha = 0.55f
+        strip.animate().alpha(1f).setDuration(180L).setInterpolator(DecelerateInterpolator()).start()
     }
 
     /** Re-reads colours from the host's ResourcesProvider (including ProfileColorTheme transitions). */
@@ -201,6 +220,8 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
 
     fun releaseResources() {
         cancelAnimator()
+        paletteAnimator?.cancel()
+        paletteAnimator = null
         scroll.cancelPendingScroll()
         host = null
     }
@@ -222,7 +243,14 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
         scroll.setMonthFadeColor(cardBgColor)
 
         val resolved = resolveThemePalette(host, paletteSpec)
-        palette = resolved
+        val animatePalette = hadData && isAttachedToWindow && palette.isNotEmpty() && !palette.contentEquals(resolved)
+        if (animatePalette) {
+            animatePaletteTo(resolved)
+        } else {
+            paletteAnimator?.cancel()
+            paletteAnimator = null
+            palette = resolved
+        }
 
         return prevBg != cardBgColor ||
             prevTitle != titleColor ||
@@ -230,6 +258,30 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
             prevShowLine != showLineDivider ||
             prevBottomDivider != bottomDividerColor ||
             !prevPalette.contentEquals(resolved)
+    }
+
+    /** Плавно перекрашивает клетки между старой и новой палитрой. */
+    private fun animatePaletteTo(target: IntArray) {
+        paletteAnimator?.cancel()
+        val from = palette.copyOf()
+        val value = ValueAnimator.ofFloat(0f, 1f)
+        value.duration = 220L
+        value.interpolator = DecelerateInterpolator()
+        value.addUpdateListener { anim ->
+            palette = blendPalettes(from, target, anim.animatedValue as Float)
+            strip.setPaletteAndLabelColor(palette, if (labelColor != 0) labelColor else Color.GRAY)
+            invalidate()
+        }
+        value.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                palette = target.copyOf()
+                strip.setPaletteAndLabelColor(palette, if (labelColor != 0) labelColor else Color.GRAY)
+                if (paletteAnimator === value) paletteAnimator = null
+                invalidate()
+            }
+        })
+        paletteAnimator = value
+        value.start()
     }
 
     override fun dispatchSetPressed(pressed: Boolean) {}
@@ -342,6 +394,7 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
         this.viewMode = normalized
         snapNext = !hadData
         pendingScrollEnd = true
+        pulseGrid()
         requestLayout()
         invalidate()
     }
@@ -513,25 +566,91 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
             Color.parseColor("#39d353"),
         )
 
+        // Точная палитра WakaTime с её дашборда: 0 — пусто, 1..5 — активность.
+        private val WAKA_LIGHT = intArrayOf(
+            Color.parseColor("#EBEDF0"),
+            Color.parseColor("#B4C7D9"),
+            Color.parseColor("#8BAAC5"),
+            Color.parseColor("#527DA4"),
+            Color.parseColor("#36526C"),
+            Color.parseColor("#000000"),
+        )
+
+        private val WAKA_DARK = intArrayOf(
+            Color.parseColor("#161B22"),
+            Color.parseColor("#36526C"),
+            Color.parseColor("#527DA4"),
+            Color.parseColor("#8BAAC5"),
+            Color.parseColor("#B4C7D9"),
+            Color.parseColor("#EBEDF0"),
+        )
+
         fun normalizeViewMode(raw: String?): String {
             val mode = raw?.trim()?.lowercase() ?: "auto"
             return if (mode == "compact" || mode == "large" || mode == "full") mode else "auto"
         }
 
         fun resolveThemePalette(host: Any?, fallbackSpec: String?): IntArray {
+            val rawSpec = fallbackSpec?.trim().orEmpty()
+            val spec = rawSpec.lowercase()
+            // Старый формат — готовые пять цветов.
+            if (spec.startsWith("#")) return parsePalette(rawSpec)
             val bgRaw = HeatmapHook.themeColor("key_windowBackgroundWhite", host)
             val fgRaw = HeatmapHook.themeColor("key_windowBackgroundWhiteBlackText", host)
-            val accentRaw = HeatmapHook.themeColor("key_featuredStickers_addButton", host)
-            if (bgRaw != 0 && fgRaw != 0 && accentRaw != 0) {
+            val themeAccentRaw = HeatmapHook.themeColor("key_featuredStickers_addButton", host)
+            if (bgRaw == 0 || fgRaw == 0) return parsePalette(rawSpec)
+            // В дебажном Profile color design весь профиль залит peer-цветом;
+            // цветные клетки сливаются, поэтому принудительно держим монохром.
+            if (HeatmapHook.isDebugProfileColors(host)) {
                 val bg = Color.rgb(Color.red(bgRaw), Color.green(bgRaw), Color.blue(bgRaw))
                 val fg = compositeOver(fgRaw, bg)
-                val accent = compositeOver(accentRaw, bg)
-                return IntArray(ACCENT_STEPS.size) { idx ->
-                    val step = ACCENT_STEPS[idx]
-                    if (step <= 0f) mixRgb(bg, fg, 0.10f) else mixRgb(bg, accent, step)
+                return IntArray(6) { idx -> mixRgb(bg, fg, if (idx == 0) 0.08f else idx / 5f) }
+            }
+            if (spec == "service:wk") {
+                val bg = Color.rgb(Color.red(bgRaw), Color.green(bgRaw), Color.blue(bgRaw))
+                val luminance = (0.299f * Color.red(bg) + 0.587f * Color.green(bg) + 0.114f * Color.blue(bg)) / 255f
+                return (if (luminance < 0.5f) WAKA_DARK else WAKA_LIGHT).copyOf()
+            }
+            if (spec == "mono") {
+                val bg = Color.rgb(Color.red(bgRaw), Color.green(bgRaw), Color.blue(bgRaw))
+                val fg = compositeOver(fgRaw, bg)
+                return IntArray(6) { idx -> mixRgb(bg, fg, if (idx == 0) 0.08f else idx / 5f) }
+            }
+            if (spec == "music") {
+                val colors = HeatmapHook.musicCoverPalette(host)
+                if (colors != null) {
+                    val themeBg = Color.rgb(Color.red(bgRaw), Color.green(bgRaw), Color.blue(bgRaw))
+                    val cardBg = if (colors[0] != 0) compositeOver(colors[0], themeBg) else themeBg
+                    // Чуть подмешиваем фон карточки в фон темы, иначе серый nowPlaying
+                    // даёт серую хитмапу без градаций.
+                    val base = if (colors[0] != 0) mixRgb(themeBg, cardBg, 0.35f) else themeBg
+                    val rawAccent = if (colors[1] != 0) compositeOver(colors[1], base) else themeAccentRaw
+                    val accent = if (rgbDistance(base, rawAccent) < 28 && themeAccentRaw != 0) {
+                        themeAccentRaw
+                    } else {
+                        rawAccent
+                    }
+                    return IntArray(6) { idx -> mixRgb(base, accent, if (idx == 0) 0.08f else idx / 5f) }
                 }
             }
-            return parsePalette(fallbackSpec)
+            val accentRaw = when {
+                spec.startsWith("service:") -> serviceAccent(spec.removePrefix("service:"))
+                spec == "profile" -> HeatmapHook.profileAccent(host).takeIf { it != 0 } ?: themeAccentRaw
+                else -> themeAccentRaw
+            }
+            if (accentRaw == 0) return parsePalette(rawSpec)
+            val bg = Color.rgb(Color.red(bgRaw), Color.green(bgRaw), Color.blue(bgRaw))
+            val fg = compositeOver(fgRaw, bg)
+            val accent = compositeOver(accentRaw, bg)
+            return IntArray(ACCENT_STEPS.size) { idx ->
+                val step = ACCENT_STEPS[idx]
+                if (step <= 0f) mixRgb(bg, fg, 0.10f) else mixRgb(bg, accent, step)
+            }
+        }
+
+        private fun serviceAccent(service: String): Int = when (service) {
+            "gh" -> Color.parseColor("#2EA043")
+            else -> 0
         }
 
         private fun compositeOver(fg: Int, bg: Int): Int {
@@ -546,6 +665,25 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
             val g = (Color.green(start) + (Color.green(end) - Color.green(start)) * amount).roundToInt().coerceIn(0, 255)
             val b = (Color.blue(start) + (Color.blue(end) - Color.blue(start)) * amount).roundToInt().coerceIn(0, 255)
             return Color.rgb(r, g, b)
+        }
+
+        private fun rgbDistance(a: Int, b: Int): Int {
+            val dr = Color.red(a) - Color.red(b)
+            val dg = Color.green(a) - Color.green(b)
+            val db = Color.blue(a) - Color.blue(b)
+            return abs(dr) + abs(dg) + abs(db)
+        }
+
+        internal fun blendPalettes(from: IntArray, to: IntArray, amount: Float): IntArray {
+            val size = maxOf(from.size, to.size)
+            if (size == 0) return IntArray(0)
+            val fromLast = from.lastOrNull() ?: to.lastOrNull() ?: Color.GRAY
+            val toLast = to.lastOrNull() ?: fromLast
+            return IntArray(size) { idx ->
+                val a = from.getOrNull(idx) ?: fromLast
+                val b = to.getOrNull(idx) ?: toLast
+                mixRgb(a, b, amount)
+            }
         }
 
         fun parsePalette(spec: String?): IntArray {
@@ -803,6 +941,8 @@ internal class HeatmapStripView(
     private var levels: String = ""
     private var cols = 0
     private var palette: IntArray = IntArray(0)
+    private var hollowZero = false
+    private var zeroStrokeColor = 0
     private var cell = 0f
     private var gap = 0f
     private var monthHeight = 0f
@@ -834,13 +974,28 @@ internal class HeatmapStripView(
     fun setPaletteAndLabelColor(palette: IntArray, labelColor: Int) {
         this.palette = palette
         monthsView.setLabelColor(labelColor)
+        updateZeroStroke(palette)
         invalidateColumns()
+    }
+
+    /** В режиме «Из музыки» пустые клетки не заливаем, а только обводим. */
+    fun setZeroStyle(hollow: Boolean) {
+        if (hollowZero == hollow) return
+        hollowZero = hollow
+        invalidateColumns()
+    }
+
+    private fun updateZeroStroke(palette: IntArray) {
+        // Контур — самый низкий цвет градации обложки, а не серый текст.
+        val source = palette.getOrNull(1) ?: palette.getOrNull(0) ?: Color.GRAY
+        zeroStrokeColor = Color.argb(255, Color.red(source), Color.green(source), Color.blue(source))
     }
 
     fun bind(levels: String, cols: Int, palette: IntArray, startIso: String, labelColor: Int) {
         this.levels = levels
         this.cols = cols
         this.palette = palette
+        updateZeroStroke(palette)
         ensureColumns(cols)
         monthsView.bind(startIso, cols, cell, gap, showMonths, labelColor)
         invalidateColumns()
@@ -980,13 +1135,21 @@ internal class HeatmapStripView(
                     val index = row * totalCols + colIndex
                     if (index >= data.length) continue
                     val code = data[index]
-                    if (code < '0' || code > '4') continue
-                    val level = code - '0'
-                    if (level >= pal.size) continue
+                    if (code < '0' || code > '5') continue
+                    val level = (code - '0').coerceAtMost(pal.size - 1)
                     val y = row * step
-                    cellPaint.color = pal[level]
-                    rect.set(0f, y, cell, y + cell)
-                    canvas.drawRoundRect(rect, r, r, cellPaint)
+                    if (level == 0 && hollowZero) {
+                        cellPaint.style = Paint.Style.STROKE
+                        cellPaint.strokeWidth = maxOf(1f, density * 1.2f)
+                        cellPaint.color = zeroStrokeColor
+                    } else {
+                        cellPaint.style = Paint.Style.FILL
+                        cellPaint.color = pal[level]
+                    }
+                    cellPaint.alpha = 255
+                    val inset = if (level == 0 && hollowZero) cellPaint.strokeWidth * 0.5f else 0f
+                    rect.set(inset, y + inset, cell - inset, y + cell - inset)
+                    canvas.drawRoundRect(rect, (r - inset).coerceAtLeast(0f), (r - inset).coerceAtLeast(0f), cellPaint)
                 }
                 return
             }
@@ -1009,15 +1172,17 @@ internal class HeatmapStripView(
                 val index = row * totalCols + colIndex
                 if (index >= data.length) continue
                 val code = data[index]
-                if (code < '0' || code > '4') continue
-                val level = code - '0'
-                if (level >= pal.size) continue
-                val color = pal[level]
+                if (code < '0' || code > '5') continue
+                val level = (code - '0').coerceAtMost(pal.size - 1)
+                val isHollow = level == 0 && hollowZero
+                val color = if (isHollow) zeroStrokeColor else pal[level]
                 val baseCy = row * step + cell * 0.5f
                 val cy = midY + (baseCy - midY) * rowPull
                 val centerFactor = if (ROWS > 1) 1f - 2f * row / (ROWS - 1f) else 0f
                 val skewY = skewDir * centerFactor * 0.22f * (1f - eased)
 
+                cellPaint.style = if (isHollow) Paint.Style.STROKE else Paint.Style.FILL
+                cellPaint.strokeWidth = maxOf(1f, density * 1.2f)
                 cellPaint.color = color
                 cellPaint.alpha = (Color.alpha(color) * alphaFrac).roundToInt().coerceIn(0, 255)
 
@@ -1027,8 +1192,9 @@ internal class HeatmapStripView(
                 if (skewY != 0f) {
                     canvas.skew(0f, skewY)
                 }
-                rect.set(localLeft, -cell * 0.5f, localRight, cell * 0.5f)
-                canvas.drawRoundRect(rect, r, r, cellPaint)
+                val inset = if (isHollow) cellPaint.strokeWidth * 0.5f else 0f
+                rect.set(localLeft + inset, -cell * 0.5f + inset, localRight - inset, cell * 0.5f - inset)
+                canvas.drawRoundRect(rect, (r - inset).coerceAtLeast(0f), (r - inset).coerceAtLeast(0f), cellPaint)
                 canvas.restore()
             }
         }

@@ -3,7 +3,7 @@ from typing import Any
 from ui.settings import Divider, Header, Selector, Text
 
 from ..methods import t
-from ..utils.dex_utils import CARD_ORDERS, VIEW_MODES, WAKA_DISPLAY_MODES
+from ..utils.dex_utils import CARD_ORDERS, PALETTES, VIEW_MODES, WAKA_DISPLAY_MODES
 
 
 class Keys:
@@ -18,6 +18,10 @@ class Keys:
     waka_bound = "waka_bound"
     waka_key = "waka_key"
     view_order = "view_order"
+    gh_palette = "gh_palette"
+    wk_palette = "wk_palette"
+    palette_order = "palette_order"
+    legacy_palette = "palette"
 
     # Алиасы для поиска настроек и копирования диплинка долгим тапом.
     page_bindings = "heatmap_bindings"
@@ -130,6 +134,22 @@ def _legacy_view_default(plugin: Any) -> int:
     return idx if 0 <= idx < len(VIEW_MODES) else 0
 
 
+def _setting_index(plugin: Any, key: str, size: int) -> int:
+    try:
+        idx = int(plugin.get_setting(key, 0) or 0)
+    except (TypeError, ValueError):
+        idx = 0
+    return idx if 0 <= idx < size else 0
+
+
+def _palette_modes(plugin: Any) -> tuple[str, ...]:
+    # «Из профиля» — только для Telegram Premium: без него peer-цвета нет.
+    has_premium = getattr(plugin, "has_premium", None)
+    if callable(has_premium) and has_premium():
+        return PALETTES
+    return tuple(mode for mode in PALETTES if mode != "profile")
+
+
 def get_appearance_settings(plugin: Any) -> list[Any]:
     # Оформление есть только у привязанных сервисов: нет привязки — нет настроек.
     bound = bool(str(plugin.get_setting(Keys.bound_login, "") or "").strip())
@@ -160,6 +180,30 @@ def get_appearance_settings(plugin: Any) -> list[Any]:
                 items=[t(f"view_{mode}") for mode in VIEW_MODES],
                 on_change=plugin.waka_view_changed,
                 link_alias=Keys.waka_view,
+            )
+        )
+    palette_modes = _palette_modes(plugin)
+    palette_items = [t(f"palette_{mode}") for mode in palette_modes]
+    if bound:
+        rows.append(
+            Selector(
+                key=Keys.gh_palette,
+                text=t("palette_gh_label"),
+                default=_setting_index(plugin, Keys.gh_palette, len(palette_modes)),
+                items=palette_items,
+                on_change=plugin.gh_palette_changed,
+                link_alias=Keys.gh_palette,
+            )
+        )
+    if waka_bound and waka_heatmap_on:
+        rows.append(
+            Selector(
+                key=Keys.wk_palette,
+                text=t("palette_wk_label"),
+                default=_setting_index(plugin, Keys.wk_palette, len(palette_modes)),
+                items=palette_items,
+                on_change=plugin.wk_palette_changed,
+                link_alias=Keys.wk_palette,
             )
         )
     if bound and waka_bound:

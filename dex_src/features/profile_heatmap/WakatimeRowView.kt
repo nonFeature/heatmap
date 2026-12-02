@@ -1,5 +1,8 @@
 package non.feature.ghheatmap.heatmap
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -14,6 +17,7 @@ import android.text.TextPaint
 import android.text.TextUtils
 import android.view.MotionEvent
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import java.text.DateFormatSymbols
 import java.util.Locale
@@ -114,6 +118,8 @@ class WakatimeRowView(context: Context) : FrameLayout(context) {
     private var bottomDividerColor = 0
     private var titleFace: Typeface? = null
     private var pendingColorRefresh = false
+    private var paletteAnimator: ValueAnimator? = null
+    private var paletteReady = false
 
     private var totalLayout: StaticLayout? = null
     private var dailyLayout: StaticLayout? = null
@@ -158,11 +164,13 @@ class WakatimeRowView(context: Context) : FrameLayout(context) {
     ) {
         if (host != null) this.host = host
 
+        // "service" из prefs означает «цвет этого сервиса»; WakaTime — синий.
+        val spec = if (paletteSpec == "service") "service:wk" else paletteSpec
         val normalizedDisplay = normalizeDisplayMode(display)
         val modeChanged = this.viewMode != view || this.displayMode != normalizedDisplay
         val firstGrid = this.levels.isEmpty() && levels.isNotEmpty()
         val shapeChanged = this.cols != 0 && (this.cols != cols || this.start != start)
-        val dataChanged = this.levels != levels || this.cols != cols || this.start != start || this.paletteSpec != paletteSpec
+        val dataChanged = this.levels != levels || this.cols != cols || this.start != start || this.paletteSpec != spec
         if (firstGrid || shapeChanged || modeChanged) pendingScrollEnd = true
 
         this.login = login?.takeIf { it.isNotEmpty() }
@@ -173,7 +181,7 @@ class WakatimeRowView(context: Context) : FrameLayout(context) {
         this.cols = cols
         this.levels = levels
         this.start = start
-        this.paletteSpec = paletteSpec
+        this.paletteSpec = spec
         this.viewMode = view
         this.displayMode = normalizedDisplay
         this.needsDivider = needsDivider
@@ -181,16 +189,30 @@ class WakatimeRowView(context: Context) : FrameLayout(context) {
         titleFace = HeatmapHook.boldTypeface()
         pendingColorRefresh = false
         val paletteUpdated = updateThemeColors()
+        paletteReady = true
+        strip.setZeroStyle(
+            !HeatmapHook.isDebugProfileColors(host) &&
+                spec.equals("music", ignoreCase = true) &&
+                HeatmapHook.musicCoverPalette(host) != null
+        )
 
         val showGrid = shouldShowGrid()
         scroll.visibility = if (showGrid) VISIBLE else GONE
         if (showGrid && (dataChanged || paletteUpdated)) {
             strip.bind(levels, cols, palette, start, if (bodyColor != 0) bodyColor else Color.GRAY)
         }
+        if (modeChanged && showGrid) pulseGrid()
 
         rebuildLayouts(width)
         requestLayout()
         invalidate()
+    }
+
+    private fun pulseGrid() {
+        if (!strip.isAttachedToWindow) return
+        strip.animate().cancel()
+        strip.alpha = 0.55f
+        strip.animate().alpha(1f).setDuration(180L).setInterpolator(DecelerateInterpolator()).start()
     }
 
     private fun shouldShowGrid(): Boolean = displayMode != "stats" && cols > 0 && levels.isNotEmpty()
@@ -202,6 +224,7 @@ class WakatimeRowView(context: Context) : FrameLayout(context) {
         if (this.viewMode == normalized) return
         this.viewMode = normalized
         pendingScrollEnd = true
+        if (shouldShowGrid()) pulseGrid()
         requestLayout()
         invalidate()
     }
@@ -215,6 +238,7 @@ class WakatimeRowView(context: Context) : FrameLayout(context) {
         if (showGrid) {
             pendingScrollEnd = true
             strip.bind(levels, cols, palette, start, if (bodyColor != 0) bodyColor else Color.GRAY)
+            pulseGrid()
         }
         rebuildLayouts(width)
         requestLayout()
@@ -268,7 +292,14 @@ class WakatimeRowView(context: Context) : FrameLayout(context) {
         scroll.setMonthFadeColor(cardBgColor)
 
         val resolved = HeatmapRowView.resolveThemePalette(host, paletteSpec)
-        palette = resolved
+        val animatePalette = paletteReady && isAttachedToWindow && palette.isNotEmpty() && !palette.contentEquals(resolved)
+        if (animatePalette) {
+            animatePaletteTo(resolved)
+        } else {
+            paletteAnimator?.cancel()
+            paletteAnimator = null
+            palette = resolved
+        }
 
         return prevBg != cardBgColor ||
             prevTitle != titleColor ||
@@ -279,7 +310,33 @@ class WakatimeRowView(context: Context) : FrameLayout(context) {
             !prevPalette.contentEquals(resolved)
     }
 
+    /** Плавно перекрашивает клетки между старой и новой палитрой. */
+    private fun animatePaletteTo(target: IntArray) {
+        paletteAnimator?.cancel()
+        val from = palette.copyOf()
+        val value = ValueAnimator.ofFloat(0f, 1f)
+        value.duration = 220L
+        value.interpolator = DecelerateInterpolator()
+        value.addUpdateListener { anim ->
+            palette = HeatmapRowView.blendPalettes(from, target, anim.animatedValue as Float)
+            strip.setPaletteAndLabelColor(palette, if (bodyColor != 0) bodyColor else Color.GRAY)
+            invalidate()
+        }
+        value.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                palette = target.copyOf()
+                strip.setPaletteAndLabelColor(palette, if (bodyColor != 0) bodyColor else Color.GRAY)
+                if (paletteAnimator === value) paletteAnimator = null
+                invalidate()
+            }
+        })
+        paletteAnimator = value
+        value.start()
+    }
+
     fun releaseResources() {
+        paletteAnimator?.cancel()
+        paletteAnimator = null
         scroll.cancelPendingScroll()
         totalLayout = null
         dailyLayout = null

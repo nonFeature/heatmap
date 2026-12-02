@@ -78,6 +78,8 @@ object HeatmapHook {
         val wakaDisplay: String,
         val ghView: String,
         val wkView: String,
+        val ghPalette: String,
+        val wkPalette: String,
     )
 
     private val rows = HashMap<Long, RowData>()
@@ -193,6 +195,15 @@ object HeatmapHook {
     private fun normalizeOrder(order: String): String =
         if (order.trim().equals("wakatime_first", true)) "wakatime_first" else "github_first"
 
+    private fun normalizePalette(palette: String): String =
+        when (palette.trim().lowercase()) {
+            "mono" -> "mono"
+            "music" -> "music"
+            "profile" -> "profile"
+            "service" -> "service"
+            else -> "theme"
+        }
+
     private fun effectiveOrder(dialogId: Long): String =
         synchronized(profilePrefs) { profilePrefs[dialogId]?.cardOrder } ?: cardOrder
 
@@ -204,6 +215,12 @@ object HeatmapHook {
 
     private fun effectiveWkView(dialogId: Long): String =
         synchronized(profilePrefs) { profilePrefs[dialogId]?.wkView } ?: defaultWkView
+
+    private fun effectiveGhPalette(dialogId: Long, fallback: String? = null): String =
+        synchronized(profilePrefs) { profilePrefs[dialogId]?.ghPalette } ?: fallback ?: "theme"
+
+    private fun effectiveWkPalette(dialogId: Long, fallback: String? = null): String =
+        synchronized(profilePrefs) { profilePrefs[dialogId]?.wkPalette } ?: fallback ?: "theme"
 
     private fun ghNeedsDivider(dialogId: Long): Boolean =
         hasRowData(dialogId) && hasWakaData(dialogId) && !effectiveOrder(dialogId).equals("wakatime_first", true)
@@ -235,13 +252,23 @@ object HeatmapHook {
     fun serviceIcon(name: String): Bitmap? = synchronized(serviceIcons) { serviceIcons[name] }
 
     @JvmStatic
-    fun setProfilePrefs(dialogId: String, order: String, wakaDisplay: String, ghView: String, wkView: String) {
+    fun setProfilePrefs(
+        dialogId: String,
+        order: String,
+        wakaDisplay: String,
+        ghView: String,
+        wkView: String,
+        ghPalette: String,
+        wkPalette: String,
+    ) {
         val id = dialogId.trim().toLongOrNull() ?: return
         val next = ProfilePrefs(
             cardOrder = normalizeOrder(order),
             wakaDisplay = WakatimeRowView.normalizeDisplayMode(wakaDisplay),
             ghView = HeatmapRowView.normalizeViewMode(ghView),
             wkView = HeatmapRowView.normalizeViewMode(wkView),
+            ghPalette = normalizePalette(ghPalette),
+            wkPalette = normalizePalette(wkPalette),
         )
         val prevOrder = effectiveOrder(id)
         val prev = synchronized(profilePrefs) {
@@ -253,7 +280,9 @@ object HeatmapHook {
             prev.cardOrder == next.cardOrder &&
             prev.wakaDisplay == next.wakaDisplay &&
             prev.ghView == next.ghView &&
-            prev.wkView == next.wkView
+            prev.wkView == next.wkView &&
+            prev.ghPalette == next.ghPalette &&
+            prev.wkPalette == next.wkPalette
         ) {
             return
         }
@@ -857,7 +886,7 @@ object HeatmapHook {
         if (data == null || data.cols <= 0 || data.levels.isEmpty()) {
             view.bind(host, data?.login, null, 0, "", "", "", ghView, divider)
         } else {
-            view.bind(host, data.login, data.levels, data.cols, data.caption, data.palette, data.start, ghView, divider)
+            view.bind(host, data.login, data.levels, data.cols, data.caption, effectiveGhPalette(dialogId, data.palette), data.start, ghView, divider)
         }
     }
 
@@ -871,7 +900,7 @@ object HeatmapHook {
         } else {
             view.bind(
                 host, data.login, data.totalText, data.dailyText, data.langs,
-                data.cols, data.levels, data.start, data.palette, wkView, display, data.wakaId, divider,
+                data.cols, data.levels, data.start, effectiveWkPalette(dialogId, data.palette), wkView, display, data.wakaId, divider,
             )
         }
     }
@@ -937,6 +966,123 @@ object HeatmapHook {
             HeatmapDebug.logOnce("color-$name", "themeColor $name: ${t.javaClass.simpleName}")
             0
         }
+    }
+
+    /** Цвет профиля: peer-градиент из ProfileActivity.TopView; 0 -> тема. */
+    @JvmStatic
+    @JvmOverloads
+    fun profileAccent(host: Any? = null): Int {
+        if (host == null) return 0
+        // color1/color2 лежат не в ProfileActivity, а в его inner TopView.
+        val topView = ReflectionCache.getFieldValue(host, "topView") ?: host
+        for (name in arrayOf("color1", "color2")) {
+            val field = ReflectionCache.getField(topView.javaClass, name) ?: continue
+            val color = try {
+                (field.get(topView) as? Number)?.toInt() ?: 0
+            } catch (_: Throwable) {
+                0
+            }
+            if (color != 0) return color
+        }
+        return 0
+    }
+
+    /** Два цвета видимой музыкальной карточки: nowPlaying-карточка, иначе пилюля профиля. */
+    @JvmStatic
+    @JvmOverloads
+    fun musicCoverPalette(host: Any? = null): IntArray? {
+        if (host == null) return null
+        // Берём то, что реально показано: карточка nowPlaying в списке, а не просто
+        // первый попавшийся nowPlayingCardData / сохранённая музыка.
+        val card = ReflectionCache.getFieldValue(host, "nowPlayingCardData")
+        val row = intField(host, "nowPlayingRow")
+        if (card != null && row >= 0) {
+            val bg = intField(card, "backgroundColor")
+            var accent = intField(card, "accentColor")
+            if (bg != 0 || accent != 0) {
+                if (accent == 0) accent = bg
+                // Если обложка серая, Palette в карточке даёт серый accent.
+                // Ищем цветной пиксель в самой обложке, чтобы не получить серую кашу.
+                if (saturation(accent) < 0.18f) {
+                    val cover = ReflectionCache.getFieldValue(card, "coverBitmap") as? Bitmap
+                    val vivid = vividFromBitmap(cover)
+                    if (vivid != 0) accent = vivid
+                }
+                return intArrayOf(bg, accent)
+            }
+        }
+        // Если карточки в списке нет (или она ещё без палитры), но видна
+        // музыкальная пилюля в шапке — берём её цвета.
+        val musicView = ReflectionCache.getFieldValue(host, "musicView")
+        if (musicView != null && (musicView as? View)?.visibility == View.VISIBLE) {
+            val button = intField(musicView, "buttonColor")
+            if (button != 0) return intArrayOf(button, intField(musicView, "textColor"))
+        }
+        return null
+    }
+
+    /** Два цвета музыки: обложка now-playing; пока её палитры нет — тема. */
+
+    private fun intField(obj: Any?, name: String): Int {
+        val field = ReflectionCache.getField(obj?.javaClass, name) ?: return 0
+        return try {
+            (field.get(obj) as? Number)?.toInt() ?: 0
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
+    private fun saturation(color: Int): Float {
+        if (color == 0) return 0f
+        val r = (color shr 16) and 0xff
+        val g = (color shr 8) and 0xff
+        val b = color and 0xff
+        val max = maxOf(r, g, b)
+        val min = minOf(r, g, b)
+        return if (max == 0) 0f else (max - min).toFloat() / max
+    }
+
+    /** Самый насыщенный цвет обложки: синие кроссовки важнее серого фона. */
+    private fun vividFromBitmap(bitmap: Bitmap?): Int {
+        if (bitmap == null || bitmap.width <= 0 || bitmap.height <= 0) return 0
+        val step = maxOf(1, maxOf(bitmap.width, bitmap.height) / 28)
+        var best = 0
+        var bestScore = 0f
+        var y = 0
+        while (y < bitmap.height) {
+            var x = 0
+            while (x < bitmap.width) {
+                val color = bitmap.getPixel(x, y)
+                val sat = saturation(color)
+                if (sat >= 0.24f) {
+                    val value = (maxOf((color shr 16) and 0xff, (color shr 8) and 0xff, color and 0xff)).toFloat() / 255f
+                    val score = sat * (0.20f + value * 0.80f)
+                    if (score > bestScore) {
+                        bestScore = score
+                        best = color
+                    }
+                }
+                x += step
+            }
+            y += step
+        }
+        return best
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    fun isDebugProfileColors(host: Any? = null): Boolean {
+        val loader = classLoader ?: return false
+        val cls = ReflectionCache.findClass("com.exteragram.messenger.debug.DebugConfig", loader) ?: return false
+        val method = ReflectionCache.getMethod(cls, "getProfileColorDesign") ?: return false
+        val enabled = try {
+            method.invoke(null) as? Boolean == true
+        } catch (_: Throwable) {
+            false
+        }
+        // Монохром нужен только там, где реально есть peer-цвет.
+        // У нон-премиума цвета нет — его палитру не трогаем.
+        return enabled && (host == null || profileAccent(host) != 0)
     }
 
     /** Client's bold typeface (the one its own cells use), falls back to the system bold. */

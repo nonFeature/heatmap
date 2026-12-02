@@ -11,6 +11,7 @@ VIEW_MODES = ("auto", "compact", "large", "full")
 # Порядок карточек в профиле и режим карточки WakaTime.
 CARD_ORDERS = ("github_first", "wakatime_first")
 WAKA_DISPLAY_MODES = ("both", "heatmap", "stats")
+PALETTES = ("theme", "mono", "service", "music", "profile")
 
 ENTRY_CLASS = "non.feature.ghheatmap.core.HeatmapBridge"
 DEX_ASSET_CANDIDATES = ("dex/gh_heatmap.dex", "gh_heatmap.dex")
@@ -87,7 +88,7 @@ SIG_SET_VIEW_MODE = ("java.lang.String", "java.lang.String")
 SIG_SET_WAKATIME = ("java.lang.String",) * 11
 SIG_CLEAR_WAKATIME = ("java.lang.String",)
 SIG_SET_CARD_ORDER = ("java.lang.String",)
-SIG_SET_PROFILE_PREFS = ("java.lang.String",) * 5
+SIG_SET_PROFILE_PREFS = ("java.lang.String",) * 7
 SIG_CLEAR_PROFILE_PREFS = ("java.lang.String",)
 SIG_SET_EDIT_LISTENER = ("java.lang.Runnable",)
 SIG_SET_SERVICE_ICON = ("java.lang.String", "android.graphics.Bitmap")
@@ -367,14 +368,31 @@ class NativeBridge:
         except Exception as exc:
             self._fail("setCardOrder", exc)
 
-    def set_profile_prefs(self, dialog_id: int, card_order: str, waka_display: str, gh_view: str = VIEW_AUTO, wk_view: str = VIEW_AUTO) -> None:
+    def set_profile_prefs(
+        self,
+        dialog_id: int,
+        card_order: str,
+        waka_display: str,
+        gh_view: str = VIEW_AUTO,
+        wk_view: str = VIEW_AUTO,
+        gh_palette: str = "theme",
+        wk_palette: str = "theme",
+    ) -> None:
         if not self.is_loaded():
             return
         try:
             self._invoke(
                 "setProfilePrefs",
                 SIG_SET_PROFILE_PREFS,
-                (str(dialog_id), str(card_order), str(waka_display), str(gh_view), str(wk_view)),
+                (
+                    str(dialog_id),
+                    str(card_order),
+                    str(waka_display),
+                    str(gh_view),
+                    str(wk_view),
+                    str(gh_palette),
+                    str(wk_palette),
+                ),
             )
         except Exception as exc:
             self._fail("setProfilePrefs", exc)

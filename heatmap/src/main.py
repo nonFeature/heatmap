@@ -18,6 +18,7 @@ from .ui.settings_header import register_settings_header
 from .ui.tos import show_tos
 from .utils.dex_utils import (
     CARD_ORDERS,
+    PALETTES,
     VIEW_AUTO,
     VIEW_MODES,
     WAKA_DISPLAY_MODES,
@@ -28,7 +29,6 @@ from .utils.dex_utils import (
 from .utils.github import clean_login, fetch_contributions
 from .utils.inline import INLINE_BOT, RESOLVE_MISS_TTL, RESOLVE_TTL, Cache, ask, parse_answer, parse_info
 from .utils.log_utils import log_event, log_once
-from .utils.palette import accent_colors, argb
 from .utils.plural import plural_index
 from .utils.store import HeatmapStore
 from .utils.wakatime import WakatimeProfileError, clean_waka_id, fetch_wakatime_stats, langs_string
@@ -87,7 +87,11 @@ def is_user_profile(dialog_id: int, user: Any) -> bool:
 
 
 def serialize_prefs(config: "HeatmapConfig") -> str:
-    return f"order={config.card_order};waka={config.waka_display};gh_view={config.gh_view};wk_view={config.waka_view}"
+    return (
+        f"order={config.card_order};waka={config.waka_display}"
+        f";gh_view={config.gh_view};wk_view={config.waka_view}"
+        f";gh_palette={config.gh_palette};wk_palette={config.wk_palette}"
+    )
 
 
 def parse_prefs(spec: str) -> dict[str, Any]:
@@ -106,11 +110,19 @@ def parse_prefs(spec: str) -> dict[str, Any]:
             out["gh_view"] = v
         elif k == "wk_view" and v in VIEW_MODES:
             out["waka_view"] = v
+        elif k == "gh_palette" and v in PALETTES:
+            out["gh_palette"] = v
+        elif k == "wk_palette" and v in PALETTES:
+            out["wk_palette"] = v
+        elif k == "palette" and v in PALETTES:
+            # Старый общий ключ: раньше палитра была одна на обе карточки.
+            out.setdefault("gh_palette", v)
+            out.setdefault("wk_palette", v)
     return out
 
 
 class HeatmapConfig:
-    __slots__ = ("bot", "card_order", "gh_view", "tos_accepted", "waka_display", "waka_view")
+    __slots__ = ("bot", "card_order", "gh_palette", "gh_view", "tos_accepted", "waka_display", "waka_view", "wk_palette")
 
     def __init__(self) -> None:
         self.bot: str = INLINE_BOT
@@ -119,6 +131,8 @@ class HeatmapConfig:
         self.waka_view: str = VIEW_AUTO
         self.card_order: str = CARD_ORDERS[0]
         self.waka_display: str = WAKA_DISPLAY_MODES[0]
+        self.gh_palette: str = PALETTES[0]
+        self.wk_palette: str = PALETTES[0]
 
 
 class GitHubHeatmapPlugin(BasePlugin):
@@ -183,6 +197,39 @@ class GitHubHeatmapPlugin(BasePlugin):
                 self.set_setting(key, VIEW_MODES.index(_VIEW_ORDER_V1[index]), reload_settings=False)
         self.set_setting(Keys.view_order, True, reload_settings=False)
 
+    def _migrate_palette(self) -> None:
+        """Старая общая palette -> отдельные gh_palette/wk_palette (theme/profile/service)."""
+        try:
+            if self.get_setting(Keys.gh_palette, None) is not None or self.get_setting(Keys.wk_palette, None) is not None:
+                return
+            legacy = self.get_setting(Keys.legacy_palette, None)
+            if legacy is None:
+                return
+            old_modes = ("theme", "profile", "service")
+            index = int(legacy)
+            mode = old_modes[index] if 0 <= index < len(old_modes) else PALETTES[0]
+            value = PALETTES.index(mode)
+            self.set_setting(Keys.gh_palette, value, reload_settings=False)
+            self.set_setting(Keys.wk_palette, value, reload_settings=False)
+        except Exception as exc:
+            log_once(self, "palette-migrate", str(exc))
+
+    def _migrate_palette_order(self) -> None:
+        """До появления music профиль был индексом 3; теперь он последний (4)."""
+        try:
+            if bool(self.get_setting(Keys.palette_order, False)):
+                return
+            for key in (Keys.gh_palette, Keys.wk_palette):
+                try:
+                    value = int(self.get_setting(key, -1))
+                except (TypeError, ValueError):
+                    continue
+                if value == 3:
+                    self.set_setting(key, PALETTES.index("profile"), reload_settings=False)
+            self.set_setting(Keys.palette_order, True, reload_settings=False)
+        except Exception as exc:
+            log_once(self, "palette-order", str(exc))
+
     def refresh_config(self) -> None:
         self.config.bot = INLINE_BOT
         self.config.tos_accepted = bool(self.get_setting(Keys.tos_accepted, False))
@@ -190,6 +237,13 @@ class GitHubHeatmapPlugin(BasePlugin):
         self.config.waka_view = self._read_mode(Keys.waka_view, VIEW_MODES, fallback_key=Keys.view_mode)
         self.config.card_order = self._read_mode(Keys.card_order, CARD_ORDERS)
         self.config.waka_display = self._read_mode(Keys.waka_display, WAKA_DISPLAY_MODES)
+        self.config.gh_palette = self._read_mode(Keys.gh_palette, PALETTES)
+        self.config.wk_palette = self._read_mode(Keys.wk_palette, PALETTES)
+
+    def _palette_spec(self, service: str) -> str:
+        """Режим палитры для DEX: service -> конкретный сервис, иначе theme/mono/profile."""
+        palette = self.config.gh_palette if service == "gh" else self.config.wk_palette
+        return f"service:{service}" if palette == "service" else palette
 
     def _rerender(self) -> None:
         if not self._alive:
@@ -202,7 +256,7 @@ class GitHubHeatmapPlugin(BasePlugin):
             self._apply_profile(dialog_id, username, account=account, make_current=True)
 
     def _apply_appearance(self) -> None:
-        """Порядок карточек, вид графиков и профиль владельца."""
+        """Порядок карточек, вид графиков, палитра и профиль владельца."""
         if not self._alive:
             return
         dex_bridge.set_card_order(self.config.card_order)
@@ -215,6 +269,8 @@ class GitHubHeatmapPlugin(BasePlugin):
                 self.config.waka_display,
                 self.config.gh_view,
                 self.config.waka_view,
+                self.config.gh_palette,
+                self.config.wk_palette,
             )
 
     def _apply_style(self) -> None:
@@ -330,6 +386,12 @@ class GitHubHeatmapPlugin(BasePlugin):
                 if waka_bound:
                     waka_opts = [(t(f"waka_display_{m}"), i) for i, m in enumerate(WAKA_DISPLAY_MODES)]
                     menu.append(("", t("edit_waka_display"), lambda: self._option_dialog(waka_opts, Keys.waka_display)))
+                palette_modes = self._palette_modes()
+                palette_opts = [(t(f"palette_{m}"), PALETTES.index(m)) for m in palette_modes]
+                if bound:
+                    menu.append(("", t("edit_palette_gh"), lambda: self._option_dialog(palette_opts, Keys.gh_palette)))
+                if waka_bound and waka_heatmap_on:
+                    menu.append(("", t("edit_palette_wk"), lambda: self._option_dialog(palette_opts, Keys.wk_palette)))
                 if not bound:
                     menu.append(("msg_link2", f"{t('link_action')} · GitHub", self.link_github))
                 if self.get_setting(Keys.prefs_customized, False):
@@ -449,6 +511,8 @@ class GitHubHeatmapPlugin(BasePlugin):
                     parsed.get("waka_display", WAKA_DISPLAY_MODES[0]),
                     parsed.get("gh_view", VIEW_AUTO),
                     parsed.get("waka_view", VIEW_AUTO),
+                    parsed.get("gh_palette", PALETTES[0]),
+                    parsed.get("wk_palette", PALETTES[0]),
                 )
                 return
         dex_bridge.clear_profile_prefs(dialog_id)
@@ -485,6 +549,8 @@ class GitHubHeatmapPlugin(BasePlugin):
                 self.config.waka_display,
                 self.config.gh_view,
                 self.config.waka_view,
+                self.config.gh_palette,
+                self.config.wk_palette,
             )
             if bool(self.get_setting(Keys.prefs_customized, False)):
                 need_prefs = False
@@ -585,6 +651,8 @@ class GitHubHeatmapPlugin(BasePlugin):
             parsed.get("waka_display", WAKA_DISPLAY_MODES[0]),
             parsed.get("gh_view", VIEW_AUTO),
             parsed.get("waka_view", VIEW_AUTO),
+            parsed.get("gh_palette", PALETTES[0]),
+            parsed.get("wk_palette", PALETTES[0]),
         )
         with self._state_lock:
             is_current = dialog_id == self.last_dialog_id
@@ -601,6 +669,10 @@ class GitHubHeatmapPlugin(BasePlugin):
                 self.set_setting(Keys.gh_view, VIEW_MODES.index(parsed["gh_view"]), reload_settings=False)
             if "waka_view" in parsed:
                 self.set_setting(Keys.waka_view, VIEW_MODES.index(parsed["waka_view"]), reload_settings=False)
+            if "gh_palette" in parsed:
+                self.set_setting(Keys.gh_palette, PALETTES.index(parsed["gh_palette"]), reload_settings=False)
+            if "wk_palette" in parsed:
+                self.set_setting(Keys.wk_palette, PALETTES.index(parsed["wk_palette"]), reload_settings=False)
             self.set_setting(Keys.prefs_customized, True, reload_settings=True)
         except Exception as exc:
             log_once(self, "prefs-restore", str(exc))
@@ -674,7 +746,14 @@ class GitHubHeatmapPlugin(BasePlugin):
             self._toast(t("appearance_reset_err"), error=True)
             return
         try:
-            for key in (Keys.card_order, Keys.waka_display, Keys.gh_view, Keys.waka_view):
+            for key in (
+                Keys.card_order,
+                Keys.waka_display,
+                Keys.gh_view,
+                Keys.waka_view,
+                Keys.gh_palette,
+                Keys.wk_palette,
+            ):
                 self.set_setting(key, 0, reload_settings=False)
             self.set_setting(Keys.prefs_customized, False, reload_settings=True)
         except Exception as exc:
@@ -726,17 +805,16 @@ class GitHubHeatmapPlugin(BasePlugin):
         cols = 0
         levels = ""
         start = ""
-        palette = ""
+        palette = self._palette_spec("wk")
         heatmap = stats.get("heatmap")
         if isinstance(heatmap, dict) and heatmap.get("cells") and heatmap.get("start"):
             try:
                 levels = self.levels_string(heatmap)
                 cols = int(heatmap.get("cols", 0))
                 start = str(heatmap.get("start", "") or "")
-                palette = ",".join("#{:02x}{:02x}{:02x}".format(*color) for color in self.theme_palette())
             except Exception as exc:
                 log_once(self, "waka-grid", str(exc))
-                cols, levels, start, palette = 0, "", "", ""
+                cols, levels, start = 0, "", ""
 
         dex_bridge.set_wakatime(
             dialog_id,
@@ -860,6 +938,39 @@ class GitHubHeatmapPlugin(BasePlugin):
 
     def waka_display_changed(self, index: Any = None) -> None:
         self._selector_changed(Keys.waka_display, index, len(WAKA_DISPLAY_MODES))
+
+    def has_premium(self) -> bool:
+        """Есть ли у текущего аккаунта Telegram Premium (значит, есть и peer-цвет)."""
+        try:
+            get_cfg = getattr(client_utils, "get_user_config", None)
+            cfg = get_cfg() if callable(get_cfg) else None
+            if cfg is None:
+                cfg_cls = find_class("org.telegram.messenger.UserConfig")
+                if cfg_cls is not None:
+                    cfg = cfg_cls.getInstance(int(getattr(cfg_cls, "selectedAccount", 0) or 0))
+            get_user = getattr(cfg, "getCurrentUser", None) if cfg is not None else None
+            user = get_user() if callable(get_user) else None
+            if user is not None:
+                premium = getattr(user, "premium", None)
+                if premium is not None:
+                    return bool(premium)
+                user_object = find_class("org.telegram.messenger.UserObject")
+                if user_object is not None:
+                    return bool(user_object.isPremium(user))
+        except Exception as exc:
+            log_once(self, "premium", str(exc))
+        return False
+
+    def _palette_modes(self) -> tuple[str, ...]:
+        if self.has_premium():
+            return PALETTES
+        return tuple(mode for mode in PALETTES if mode != "profile")
+
+    def gh_palette_changed(self, index: Any = None) -> None:
+        self._selector_changed(Keys.gh_palette, index, len(self._palette_modes()))
+
+    def wk_palette_changed(self, index: Any = None) -> None:
+        self._selector_changed(Keys.wk_palette, index, len(self._palette_modes()))
 
     def _set_waka_bound(self, waka_id: str) -> None:
         try:
@@ -1404,6 +1515,8 @@ class GitHubHeatmapPlugin(BasePlugin):
         self._activated = False
         self._tos_dialog = None
         self._migrate_view_order()
+        self._migrate_palette()
+        self._migrate_palette_order()
         self.refresh_config()
         if self.config.tos_accepted:
             self._activate()
@@ -1685,7 +1798,7 @@ class GitHubHeatmapPlugin(BasePlugin):
         if total >= 0:
             forms = (t("contrib_one"), t("contrib_few"), t("contrib_many"))
             caption = t("heatmap_caption", total, forms[plural_index(total, get_system_language())])
-        palette = ",".join("#{:02x}{:02x}{:02x}".format(*color) for color in self.theme_palette())
+        palette = self._palette_spec("gh")
         start = str(data.get("start", "") or "")
         dex_bridge.set_heatmap(dialog_id, login, cols, levels, total, palette, caption, start, self.config.gh_view)
 
@@ -1783,19 +1896,6 @@ class GitHubHeatmapPlugin(BasePlugin):
         if data is not None and age < REFRESH_INTERVAL:
             return
         self.request(login)
-
-    def theme_palette(self) -> list[tuple[int, int, int]]:
-        try:
-            theme = find_class("org.telegram.ui.ActionBar.Theme")
-            if theme is None:
-                return []
-            background = argb(theme.getColor(theme.key_windowBackgroundWhite))
-            foreground = argb(theme.getColor(theme.key_windowBackgroundWhiteBlackText))
-            accent = argb(theme.getColor(theme.key_featuredStickers_addButton))
-        except Exception as exc:
-            log_once(self, "palette", str(exc))
-            return []
-        return accent_colors(background, foreground, accent)
 
     def force_refresh(self, target_id: int = 0, *_args: Any, **_kwargs: Any) -> None:
         """Принудительный опрос: целевого профиля (target_id) или своего + текущего открытого.
