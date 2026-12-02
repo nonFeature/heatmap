@@ -24,7 +24,6 @@ def _service_section(
     link_row: Any,
     bound_display: str,
     is_bound: bool,
-    on_check: Any,
     on_unlink: Any,
     hint: str | None = None,
 ) -> list[Any]:
@@ -33,7 +32,6 @@ def _service_section(
         rows.append(Text(text=bound_display or t("status_linked"), icon="msg_text_check"))
     else:
         rows.append(link_row)
-    rows.append(Text(text=t("link_check"), accent=True, on_click=on_check))
     if is_bound:
         rows.append(Text(text=t("unlink_action"), red=True, on_click=on_unlink))
     rows.append(Divider(text=hint) if hint else Divider())
@@ -62,7 +60,6 @@ def get_bindings_settings(plugin: Any) -> list[Any]:
             link_row=Text(text=t("link_action"), accent=True, on_click=plugin.link_github),
             bound_display=f"@{bound}" if bound else "",
             is_bound=bool(bound),
-            on_check=plugin.check_link,
             on_unlink=getattr(plugin, "unlink_github", None),
         )
     )
@@ -79,7 +76,6 @@ def get_bindings_settings(plugin: Any) -> list[Any]:
             ),
             bound_display=waka_display,
             is_bound=bool(waka_bound),
-            on_check=plugin.check_wakatime,
             on_unlink=getattr(plugin, "unlink_wakatime", None),
             hint=t("waka_public_hint") if waka_bound else t("waka_unbound_hint"),
         )
@@ -153,16 +149,28 @@ def get_appearance_settings(plugin: Any) -> list[Any]:
                 on_change=plugin.waka_display_changed,
             )
         )
+    if bool(plugin.get_setting(Keys.prefs_customized, False)):
+        rows.append(Divider())
+        rows.append(Text(text=t("edit_reset"), red=True, on_click=plugin.reset_appearance))
     rows.append(Divider(text=t("section_profile_sync_hint")))
     return rows
 
 
 def get_settings_list(plugin: Any) -> list[Any]:
-    return [
+    bound = bool(str(plugin.get_setting(Keys.bound_login, "") or "").strip())
+    waka_bound = bool(str(plugin.get_setting(Keys.waka_bound, "") or "").strip())
+    rows: list[Any] = [
         Text(text=t("settings_bindings"), create_sub_fragment=lambda: get_bindings_settings(plugin)),
         Text(text=t("settings_appearance"), create_sub_fragment=lambda: get_appearance_settings(plugin)),
         Divider(),
-        Text(text=t("refresh_action"), accent=True, on_click=plugin.force_refresh),
-        Text(text=t("tos_open"), on_click=plugin.open_tos),
-        Text(text=t("clear_cache"), on_click=plugin.clear_cache),
     ]
+    if bound or waka_bound:
+        rows.append(Text(text=t("link_check"), accent=True, on_click=plugin.check_bindings))
+    rows.extend(
+        [
+            Text(text=t("refresh_action"), accent=True, on_click=plugin.force_refresh),
+            Text(text=t("tos_open"), on_click=plugin.open_tos),
+            Text(text=t("clear_cache"), on_click=plugin.clear_cache),
+        ]
+    )
+    return rows

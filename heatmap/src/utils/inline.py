@@ -40,7 +40,10 @@ def parse_answer(text: str) -> tuple[str, str, str]:
 
 
 def parse_info(text: str) -> tuple[str | None, str | None, str | None] | None:
-    """Разбор ответа команды `ua`: «info <gh|-> <waka|-> <prefs|->».
+    """Разбор ответа `u`: «info gh=<login> wk=<uuid> prefs=<...>».
+
+    Пустые поля бот не печатает; prefs содержит «=», поэтому каждое поле
+    режется по первому «=», а не по позиции. Порядок полей не важен.
 
     None целиком — ответ не про профиль (другая команда или мусор).
     (None, None, None) — «none»: у профиля ничего нет.
@@ -50,13 +53,12 @@ def parse_info(text: str) -> tuple[str | None, str | None, str | None] | None:
         return None, None, None
     if kind != "info":
         return None
-    parts = [value] + (extra.split() if extra else [])
-
-    def field(index: int) -> str | None:
-        token = parts[index] if len(parts) > index else ""
-        return token if token and token != "-" else None
-
-    return field(0), field(1), field(2)
+    fields: dict[str, str | None] = {"gh": None, "wk": None, "prefs": None}
+    for token in [value] + (extra.split() if extra else []):
+        key, sep, val = token.partition("=")
+        if sep and key in fields and val:
+            fields[key] = val
+    return fields["gh"], fields["wk"], fields["prefs"]
 
 
 def _items(value: Any) -> list[Any]:

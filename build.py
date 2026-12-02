@@ -3,6 +3,8 @@ import hashlib
 import os
 import subprocess
 import sys
+import urllib.request
+import zipfile
 from pathlib import Path
 
 if sys.platform == "win32":
@@ -66,6 +68,113 @@ def get_tools_dir() -> Path:
     return local
 
 
+def ensure_xposed_stub_jar(tools_dir: Path) -> Path:
+    xposed_jar = tools_dir / "xposed-api.jar"
+    if xposed_jar.exists():
+        return xposed_jar
+
+    stub_dir = tools_dir / "xposed_stub_src" / "de" / "robv" / "android" / "xposed"
+    stub_dir.mkdir(parents=True, exist_ok=True)
+    (stub_dir / "XC_MethodHook.java").write_text(
+        """package de.robv.android.xposed;
+import java.lang.reflect.Member;
+public abstract class XC_MethodHook {
+    public static final int PRIORITY_DEFAULT = 50;
+    public final int priority;
+    public XC_MethodHook() { this(PRIORITY_DEFAULT); }
+    public XC_MethodHook(int priority) { this.priority = priority; }
+    protected void beforeHookedMethod(MethodHookParam param) throws Throwable {}
+    protected void afterHookedMethod(MethodHookParam param) throws Throwable {}
+    public static class MethodHookParam {
+        public Member method;
+        public Object thisObject;
+        public Object[] args;
+        private Object result;
+        private Throwable throwable;
+        public boolean returnEarly;
+        public Object getResult() { return result; }
+        public void setResult(Object result) { this.result = result; this.throwable = null; this.returnEarly = true; }
+        public Throwable getThrowable() { return throwable; }
+        public void setThrowable(Throwable throwable) { this.throwable = throwable; this.result = null; this.returnEarly = true; }
+        public Object getResultOrThrowable() throws Throwable { if (throwable != null) throw throwable; return result; }
+    }
+    public static class Unhook {
+        public Member getHookedMethod() { return null; }
+        public XC_MethodHook getCallback() { return null; }
+        public void unhook() {}
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    (stub_dir / "XposedBridge.java").write_text(
+        """package de.robv.android.xposed;
+import java.lang.reflect.Member;
+import java.util.Set;
+public final class XposedBridge {
+    public static XC_MethodHook.Unhook hookMethod(Member hookMethod, XC_MethodHook callback) { return null; }
+    public static Set<XC_MethodHook.Unhook> hookAllMethods(Class<?> hookClass, String methodName, XC_MethodHook callback) { return null; }
+    public static Set<XC_MethodHook.Unhook> hookAllConstructors(Class<?> hookClass, XC_MethodHook callback) { return null; }
+    public static Object invokeOriginalMethod(Member method, Object thisObject, Object[] args) throws Throwable { return null; }
+}
+""",
+        encoding="utf-8",
+    )
+    out_dir = tools_dir / "xposed_stub_out"
+    out_dir.mkdir(exist_ok=True)
+    subprocess.run(
+        [
+            "javac",
+            "-source",
+            "8",
+            "-target",
+            "8",
+            str(stub_dir / "XC_MethodHook.java"),
+            str(stub_dir / "XposedBridge.java"),
+            "-d",
+            str(out_dir),
+        ],
+        check=True,
+    )
+    subprocess.run(["jar", "cf", str(xposed_jar), "-C", str(out_dir), "."], check=True)
+    return xposed_jar
+
+
+def download_tools(tools_dir: Path) -> None:
+    tools_dir.mkdir(exist_ok=True)
+
+    kotlinc_dir = tools_dir / "kotlinc"
+    if not kotlinc_dir.exists():
+        print("Downloading Kotlin Compiler...")
+        kt_zip = tools_dir / "kotlinc.zip"
+        urllib.request.urlretrieve(
+            "https://github.com/JetBrains/kotlin/releases/download/v1.9.22/kotlin-compiler-1.9.22.zip",
+            kt_zip,
+        )
+        print("Extracting Kotlin Compiler...")
+        with zipfile.ZipFile(kt_zip, "r") as zip_ref:
+            zip_ref.extractall(tools_dir)
+        kt_zip.unlink()
+
+    d8_jar = tools_dir / "d8.jar"
+    if not d8_jar.exists():
+        print("Downloading D8 (R8) compiler...")
+        urllib.request.urlretrieve(
+            "https://dl.google.com/dl/android/maven2/com/android/tools/r8/8.2.33/r8-8.2.33.jar",
+            d8_jar,
+        )
+
+    android_jar = tools_dir / "android.jar"
+    if not android_jar.exists():
+        print("Downloading android.jar (API 33)...")
+        urllib.request.urlretrieve(
+            "https://raw.githubusercontent.com/Sable/android-platforms/master/android-33/android.jar",
+            android_jar,
+        )
+
+    ensure_xposed_stub_jar(tools_dir)
+
+
 def compile_kotlin_to_dex(minify: bool) -> bool:
     kt_files = sorted(DEX_SRC_DIR.rglob("*.kt"))
     if not kt_files:
@@ -95,7 +204,12 @@ def compile_kotlin_to_dex(minify: bool) -> bool:
     d8_jar = tools_dir / "d8.jar"
     xposed_jar = tools_dir / "xposed-api.jar"
 
-    for required in (preloader_jar, compiler_jar, android_jar, d8_jar, xposed_jar):
+    required_files = (preloader_jar, compiler_jar, android_jar, d8_jar, xposed_jar)
+    if not all(required.exists() for required in required_files):
+        print(f"🧰 Toolchain incomplete in {tools_dir}, downloading...")
+        download_tools(tools_dir)
+
+    for required in required_files:
         if not required.exists():
             print(f"❌ Toolchain file missing: {required} (expected in {tools_dir})")
             return False

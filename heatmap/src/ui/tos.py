@@ -34,10 +34,6 @@ def show_tos(plugin: Any) -> bool:
         dialog.dismiss()
         plugin.accept_tos()
 
-    def decline(dialog: Any, _which: int = 0) -> None:
-        dialog.dismiss()
-        plugin.decline_tos()
-
     def on_dismiss(_dialog: Any = None) -> None:
         if getattr(plugin, "_tos_dialog", None) is builder:
             plugin._tos_dialog = None
@@ -48,8 +44,6 @@ def show_tos(plugin: Any) -> bool:
         builder.set_positive_button(t("tos_close"), close)
     else:
         builder.set_positive_button(t("tos_accept"), accept)
-        builder.set_negative_button(t("tos_decline"), decline)
-        builder.make_button_red(AlertDialogBuilder.BUTTON_NEGATIVE)
     builder.set_on_dismiss_listener(on_dismiss)
     builder.show()
     plugin._tos_dialog = builder
