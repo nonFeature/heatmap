@@ -65,6 +65,9 @@ _WAKA_TOTAL_KEYS = {
     "last_7_days": "waka_total_7d",
 }
 
+# Старый порядок VIEW_MODES до v2: нужен только для миграции сохранённых индексов.
+_VIEW_ORDER_V1 = ("auto", "large", "compact", "full")
+
 
 def _fmt_hours(value: float) -> str:
     """Часы для карточки WakaTime: «1 234», «12», «3,5» — без лишних знаков."""
@@ -163,6 +166,22 @@ class GitHubHeatmapPlugin(BasePlugin):
         if not 0 <= index < len(modes):
             index = 0
         return modes[index]
+
+    def _migrate_view_order(self) -> None:
+        """Старые индексы видов (auto/large/compact/full) -> новый порядок."""
+        if bool(self.get_setting(Keys.view_order, False)):
+            return
+        for key in (Keys.gh_view, Keys.waka_view, Keys.view_mode):
+            raw = self.get_setting(key, None)
+            if raw is None:
+                continue
+            try:
+                index = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= index < len(_VIEW_ORDER_V1):
+                self.set_setting(key, VIEW_MODES.index(_VIEW_ORDER_V1[index]), reload_settings=False)
+        self.set_setting(Keys.view_order, True, reload_settings=False)
 
     def refresh_config(self) -> None:
         self.config.bot = INLINE_BOT
@@ -1384,6 +1403,7 @@ class GitHubHeatmapPlugin(BasePlugin):
         self._alive = True
         self._activated = False
         self._tos_dialog = None
+        self._migrate_view_order()
         self.refresh_config()
         if self.config.tos_accepted:
             self._activate()

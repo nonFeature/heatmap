@@ -6,7 +6,7 @@ from hook_utils import find_class
 from ..utils.log_utils import log_event, log_once
 
 VIEW_AUTO = "auto"
-VIEW_MODES = ("auto", "large", "compact", "full")
+VIEW_MODES = ("auto", "compact", "large", "full")
 
 # Порядок карточек в профиле и режим карточки WakaTime.
 CARD_ORDERS = ("github_first", "wakatime_first")

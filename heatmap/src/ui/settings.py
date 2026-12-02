@@ -17,6 +17,7 @@ class Keys:
     prefs_customized = "prefs_customized"
     waka_bound = "waka_bound"
     waka_key = "waka_key"
+    view_order = "view_order"
 
     # Алиасы для поиска настроек и копирования диплинка долгим тапом.
     page_bindings = "heatmap_bindings"
