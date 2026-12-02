@@ -1,5 +1,6 @@
 import argparse
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -17,8 +18,38 @@ ROOT_DIR = Path(__file__).parent.resolve()
 DEX_SRC_DIR = ROOT_DIR / "dex_src"
 OUT_DEX = ROOT_DIR / "heatmap" / "res" / "dex" / "gh_heatmap.dex"
 INLINE_BOT_FILE = ROOT_DIR / "heatmap" / "src" / "utils" / "inline.py"
+LOCALES_DIR = ROOT_DIR / "heatmap" / "locales"
 PROD_BOT = "nonHeatbot"
 TEST_BOT = f"test{PROD_BOT}"
+
+
+def strip_locale_comments() -> dict[Path, bytes]:
+    """Убирает #-комментарии из локалей на время упаковки.
+
+    Движок читает строки строгим json.loads, поэтому в архив должен ехать чистый JSON.
+    Исходники с комментариями возвращаем после сборки.
+    """
+    pending: list[tuple[Path, bytes, bytes]] = []
+    for path in sorted(LOCALES_DIR.glob("strings_*.json")):
+        raw = path.read_bytes()
+        clean = b"\n".join(line for line in raw.splitlines() if not line.lstrip().startswith(b"#"))
+        if clean == raw:
+            continue
+        clean += b"" if clean.endswith(b"\n") else b"\n"
+        try:
+            json.loads(clean.decode("utf-8"))
+        except json.JSONDecodeError as exc:
+            print(f"❌ {path.name}: битый JSON после снятия комментариев: {exc}")
+            raise SystemExit(1) from exc
+        pending.append((path, raw, clean))
+    for path, _raw, clean in pending:
+        path.write_bytes(clean)
+    return {path: raw for path, raw, _ in pending}
+
+
+def restore_locales(saved: dict[Path, bytes]) -> None:
+    for path, raw in saved.items():
+        path.write_bytes(raw)
 
 
 def apply_test_bot() -> str | None:
@@ -374,9 +405,12 @@ def main() -> None:
         original_inline = apply_test_bot()
         if original_inline is None:
             sys.exit(1)
+    saved_locales: dict[Path, bytes] = {}
     try:
+        saved_locales = strip_locale_comments()
         res = subprocess.run(cmd, cwd=str(ROOT_DIR), env=env)
     finally:
+        restore_locales(saved_locales)
         if original_inline is not None:
             INLINE_BOT_FILE.write_text(original_inline, encoding="utf-8")
     if res.returncode != 0:

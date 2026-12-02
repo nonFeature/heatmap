@@ -294,6 +294,7 @@ def fetch_wakatime_stats(user_id: str) -> dict:
         stats["display_name"] = display_name
     if heatmap is not None:
         stats["heatmap"] = heatmap
+    stats["profile_ok"] = bool(share_days)
     return stats
 
 

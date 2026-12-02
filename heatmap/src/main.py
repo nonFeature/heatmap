@@ -14,6 +14,7 @@ from ui.bulletin import BulletinHelper
 from .features.profile_heatmap import register_profile_heatmap
 from .methods import get_system_language, t
 from .ui.settings import Keys, get_settings_list
+from .ui.settings_header import register_settings_header
 from .ui.tos import show_tos
 from .utils.dex_utils import (
     CARD_ORDERS,
@@ -656,7 +657,7 @@ class GitHubHeatmapPlugin(BasePlugin):
         try:
             for key in (Keys.card_order, Keys.waka_display, Keys.gh_view, Keys.waka_view):
                 self.set_setting(key, 0, reload_settings=False)
-            self.set_setting(Keys.prefs_customized, False, reload_settings=False)
+            self.set_setting(Keys.prefs_customized, False, reload_settings=True)
         except Exception as exc:
             log_once(self, "appearance-reset", str(exc))
             self._toast(t("appearance_reset_err"), error=True)
@@ -855,6 +856,50 @@ class GitHubHeatmapPlugin(BasePlugin):
                 self.set_setting(Keys.waka_key, "", reload_settings=False)
         except Exception as exc:
             log_once(self, "waka-key-wipe", str(exc))
+
+    def prompt_wakatime(self, *_args: Any, **_kwargs: Any) -> None:
+        """Диалог ввода токена: в тексте нет ссылки, открыть страницу — кнопка."""
+
+        def go() -> None:
+            fragment = get_last_fragment()
+            activity = fragment.getParentActivity() if fragment is not None else None
+            if activity is None:
+                return
+            try:
+                edit_class = find_class("android.widget.EditText")
+                if edit_class is None:
+                    return
+                edit = edit_class(activity)
+                edit.setHint(t("waka_token_hint"))
+                edit.setSingleLine(True)
+                edit.setInputType(0x00080001)  # TYPE_CLASS_TEXT | NO_SUGGESTIONS
+                builder = AlertDialogBuilder(activity)
+                builder.set_title(t("waka_link_title"))
+                builder.set_message(t("waka_key_alert"))
+                builder.set_view(edit)
+
+                def link(dialog: Any, _which: int = 0) -> None:
+                    text = edit.getText()
+                    key = str(text.toString() if text is not None else "").strip()
+                    if not key:
+                        self._toast(t("waka_err_key"), error=True)
+                        return
+                    dialog.dismiss()
+                    self.link_wakatime(key)
+
+                def open_page(dialog: Any, _which: int = 0) -> None:
+                    dialog.dismiss()
+                    self._open_url("https://wakatime.com/oauth")
+
+                builder.set_positive_button(t("link_action"), link)
+                builder.set_neutral_button(t("link_open"), open_page)
+                builder.set_negative_button(t("cancel"), lambda dialog, _which=0: dialog.dismiss())
+                builder.show()
+            except Exception as exc:
+                log_event(self, "waka-prompt", f"failed {exc!r}")
+                self._toast(t("waka_err_generic"), error=True)
+
+        run_on_ui_thread(go)
 
     def link_wakatime(self, value: Any = None, *_args: Any, **_kwargs: Any) -> None:
         try:
@@ -1148,6 +1193,11 @@ class GitHubHeatmapPlugin(BasePlugin):
                     if stop.wait(LINK_POLL_INTERVAL * 2):
                         break
                     continue
+                continue
+            if kind == "err" and value == "ratelimit":
+                # Бот ограничил частоту запросов своего профиля: заявка жива, просто ждём.
+                if stop.wait(LINK_POLL_INTERVAL):
+                    break
                 continue
             if kind == "info":
                 info = parse_info(answer)
@@ -1492,6 +1542,7 @@ class GitHubHeatmapPlugin(BasePlugin):
 
     def register_hooks(self) -> None:
         register_profile_heatmap(self)
+        register_settings_header(self, __id__, __name__, __icon__, t("description"))
 
     def handle_profile(self, activity: Any) -> None:
         if activity is None or not self._alive or not self.config.tos_accepted:

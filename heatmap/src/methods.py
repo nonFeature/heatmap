@@ -54,7 +54,10 @@ def _load_catalog(lang: str) -> dict[str, str]:
         path = locales_dir / f"strings_{_DEFAULT_LANG}.json"
     if path.is_file():
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            raw = path.read_text(encoding="utf-8")
+            # Строки с # — комментарии к секциям, json.loads их не понимает.
+            clean = "\n".join(line for line in raw.splitlines() if not line.lstrip().startswith("#"))
+            data = json.loads(clean)
             if isinstance(data, dict):
                 loaded = {str(k): str(v) for k, v in data.items()}
                 _CATALOG[lang] = loaded
