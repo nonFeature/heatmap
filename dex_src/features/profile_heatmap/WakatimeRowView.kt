@@ -190,11 +190,6 @@ class WakatimeRowView(context: Context) : FrameLayout(context) {
         pendingColorRefresh = false
         val paletteUpdated = updateThemeColors()
         paletteReady = true
-        strip.setZeroStyle(
-            !HeatmapHook.isDebugProfileColors(host) &&
-                spec.equals("music", ignoreCase = true) &&
-                HeatmapHook.musicCoverPalette(host) != null
-        )
 
         val showGrid = shouldShowGrid()
         scroll.visibility = if (showGrid) VISIBLE else GONE

@@ -170,13 +170,6 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
         titleFace = HeatmapHook.boldTypeface()
         pendingColorRefresh = false
         val paletteUpdated = updateThemeColors()
-        // Контур только когда музыкальная палитра реально нашлась; пока грузится — обычная заливка.
-        // В дебажном Profile color design монохром важнее контура.
-        strip.setZeroStyle(
-            !HeatmapHook.isDebugProfileColors(host) &&
-                spec.equals("music", ignoreCase = true) &&
-                HeatmapHook.musicCoverPalette(host) != null
-        )
 
         val hasData = !levels.isNullOrEmpty()
         val hadPrevData = hadData
@@ -619,27 +612,9 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
             if (spec == "music") {
                 val colors = HeatmapHook.musicCoverPalette(host)
                 if (colors != null) {
-                    val themeBg = Color.rgb(Color.red(bgRaw), Color.green(bgRaw), Color.blue(bgRaw))
-                    // Цвета обложки как есть, без подмешивания фона темы.
-                    val base = when {
-                        colors[0] != 0 -> Color.rgb(
-                            Color.red(colors[0]),
-                            Color.green(colors[0]),
-                            Color.blue(colors[0]),
-                        )
-                        colors[1] != 0 -> Color.rgb(
-                            Color.red(colors[1]),
-                            Color.green(colors[1]),
-                            Color.blue(colors[1]),
-                        )
-                        else -> themeBg
-                    }
-                    val accent = if (colors[1] != 0) {
-                        Color.rgb(Color.red(colors[1]), Color.green(colors[1]), Color.blue(colors[1]))
-                    } else {
-                        base
-                    }
-                    return IntArray(6) { idx -> mixRgb(base, accent, if (idx == 0) 0.08f else idx / 5f) }
+                    val bg = Color.rgb(Color.red(bgRaw), Color.green(bgRaw), Color.blue(bgRaw))
+                    val fg = compositeOver(fgRaw, bg)
+                    return musicRamp(bg, fg, colors)
                 }
             }
             val accentRaw = when {
@@ -674,6 +649,109 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
             val g = (Color.green(start) + (Color.green(end) - Color.green(start)) * amount).roundToInt().coerceIn(0, 255)
             val b = (Color.blue(start) + (Color.blue(end) - Color.blue(start)) * amount).roundToInt().coerceIn(0, 255)
             return Color.rgb(r, g, b)
+        }
+
+        /**
+         * Музыкальная рампа: оттенок берём от обложки, а различимость уровней
+         * обеспечиваем плановой сеткой светлоты. Два цвета карточки сами по себе
+         * почти всегда близки по яркости, и линейный микс между ними даёт
+         * неразличимые ступени.
+         */
+        private fun musicRamp(bg: Int, fg: Int, colors: IntArray): IntArray {
+            val zero = mixRgb(bg, fg, 0.10f)
+            val raw = colors.filter { it != 0 }
+                .map { Color.rgb(Color.red(it), Color.green(it), Color.blue(it)) }
+            if (raw.isEmpty()) return IntArray(6) { idx -> if (idx == 0) zero else mixRgb(bg, fg, idx / 5f) }
+            // Источник оттенка — самый насыщенный цвет; серые (textColor пилюли и т.п.) отбрасываем.
+            val hsl = raw.map { rgbToHsl(it) }
+            val mainIdx = hsl.indices.maxByOrNull { hsl[it][1] } ?: 0
+            val h = hsl[mainIdx][0]
+            // Приглушённые обложки поднимаем по насыщенности, иначе рампа уходит в грязь.
+            val s = (hsl[mainIdx][1] * 1.25f).coerceAtMost(0.9f)
+            // Второй цвет крутит оттенок по рампе, только если он сам цветной,
+            // достаточно светлый (у почти чёрных hue — шум) и далёк по hue.
+            var hueEnd = h
+            for (i in hsl.indices) {
+                if (i != mainIdx && hsl[i][1] >= 0.18f && hsl[i][2] >= 0.25f && hueDistance(h, hsl[i][0]) > 30f) {
+                    hueEnd = hsl[i][0]
+                    break
+                }
+            }
+            val darkTheme = luma(bg) < 0.5f
+            // На тёмной теме уровни светлеют к верхним, на светлой — темнеют.
+            val lStart = if (darkTheme) 0.22f else 0.78f
+            val lEnd = if (darkTheme) 0.58f else 0.36f
+            val result = IntArray(6)
+            result[0] = zero
+            for (idx in 1..5) {
+                val t = (idx - 1) / 4f
+                result[idx] = hslToColor(lerpHue(h, hueEnd, t), s, lStart + (lEnd - lStart) * t)
+            }
+            // Страховка: у глубоких синих/красных даже плановая сетка даёт малый шаг
+            // по воспринимаемой яркости. Тогда натягиваем рампу между затемнённым
+            // и высветленным акцентом — у неё гарантированный размах на любом оттенке.
+            var minDelta = Float.MAX_VALUE
+            for (idx in 2..5) minDelta = minOf(minDelta, abs(luma(result[idx]) - luma(result[idx - 1])))
+            if (hsl[mainIdx][1] < 0.12f || minDelta < 0.04f) {
+                val accent = raw[mainIdx]
+                val lo = if (darkTheme) mixRgb(accent, Color.BLACK, 0.70f) else mixRgb(accent, Color.WHITE, 0.72f)
+                val hi = if (darkTheme) mixRgb(accent, Color.WHITE, 0.35f) else mixRgb(accent, Color.BLACK, 0.40f)
+                for (idx in 1..5) result[idx] = mixRgb(lo, hi, (idx - 1) / 4f)
+            }
+            return result
+        }
+
+        private fun luma(color: Int): Float =
+            (0.299f * Color.red(color) + 0.587f * Color.green(color) + 0.114f * Color.blue(color)) / 255f
+
+        private fun rgbToHsl(color: Int): FloatArray {
+            val r = Color.red(color) / 255f
+            val g = Color.green(color) / 255f
+            val b = Color.blue(color) / 255f
+            val max = maxOf(r, g, b)
+            val min = minOf(r, g, b)
+            val l = (max + min) / 2f
+            if (max == min) return floatArrayOf(0f, 0f, l)
+            val d = max - min
+            val s = if (l > 0.5f) d / (2f - max - min) else d / (max + min)
+            val h = when (max) {
+                r -> (g - b) / d + (if (g < b) 6f else 0f)
+                g -> (b - r) / d + 2f
+                else -> (r - g) / d + 4f
+            } * 60f
+            return floatArrayOf(h, s, l)
+        }
+
+        private fun hslToColor(h: Float, s: Float, l: Float): Int {
+            val hue = ((h % 360f) + 360f) % 360f
+            val c = (1f - abs(2f * l - 1f)) * s
+            val x = c * (1f - abs(hue / 60f % 2f - 1f))
+            val m = l - c / 2f
+            val (r, g, b) = when {
+                hue < 60f -> Triple(c, x, 0f)
+                hue < 120f -> Triple(x, c, 0f)
+                hue < 180f -> Triple(0f, c, x)
+                hue < 240f -> Triple(0f, x, c)
+                hue < 300f -> Triple(x, 0f, c)
+                else -> Triple(c, 0f, x)
+            }
+            return Color.rgb(
+                ((r + m) * 255f).roundToInt().coerceIn(0, 255),
+                ((g + m) * 255f).roundToInt().coerceIn(0, 255),
+                ((b + m) * 255f).roundToInt().coerceIn(0, 255),
+            )
+        }
+
+        private fun hueDistance(a: Float, b: Float): Float {
+            val d = abs(a - b) % 360f
+            return minOf(d, 360f - d)
+        }
+
+        private fun lerpHue(from: Float, to: Float, t: Float): Float {
+            var delta = (to - from) % 360f
+            if (delta > 180f) delta -= 360f
+            if (delta < -180f) delta += 360f
+            return from + delta * t
         }
 
         internal fun blendPalettes(from: IntArray, to: IntArray, amount: Float): IntArray {
@@ -943,8 +1021,6 @@ internal class HeatmapStripView(
     private var levels: String = ""
     private var cols = 0
     private var palette: IntArray = IntArray(0)
-    private var hollowZero = false
-    private var zeroStrokeColor = 0
     private var cell = 0f
     private var gap = 0f
     private var monthHeight = 0f
@@ -976,28 +1052,13 @@ internal class HeatmapStripView(
     fun setPaletteAndLabelColor(palette: IntArray, labelColor: Int) {
         this.palette = palette
         monthsView.setLabelColor(labelColor)
-        updateZeroStroke(palette)
         invalidateColumns()
-    }
-
-    /** В режиме «Из музыки» пустые клетки не заливаем, а только обводим. */
-    fun setZeroStyle(hollow: Boolean) {
-        if (hollowZero == hollow) return
-        hollowZero = hollow
-        invalidateColumns()
-    }
-
-    private fun updateZeroStroke(palette: IntArray) {
-        // Контур — самый низкий цвет градации обложки, а не серый текст.
-        val source = palette.getOrNull(1) ?: palette.getOrNull(0) ?: Color.GRAY
-        zeroStrokeColor = Color.argb(255, Color.red(source), Color.green(source), Color.blue(source))
     }
 
     fun bind(levels: String, cols: Int, palette: IntArray, startIso: String, labelColor: Int) {
         this.levels = levels
         this.cols = cols
         this.palette = palette
-        updateZeroStroke(palette)
         ensureColumns(cols)
         monthsView.bind(startIso, cols, cell, gap, showMonths, labelColor)
         invalidateColumns()
@@ -1140,18 +1201,11 @@ internal class HeatmapStripView(
                     if (code < '0' || code > '5') continue
                     val level = (code - '0').coerceAtMost(pal.size - 1)
                     val y = row * step
-                    if (level == 0 && hollowZero) {
-                        cellPaint.style = Paint.Style.STROKE
-                        cellPaint.strokeWidth = maxOf(1f, density * 1.2f)
-                        cellPaint.color = zeroStrokeColor
-                    } else {
-                        cellPaint.style = Paint.Style.FILL
-                        cellPaint.color = pal[level]
-                    }
+                    cellPaint.style = Paint.Style.FILL
+                    cellPaint.color = pal[level]
                     cellPaint.alpha = 255
-                    val inset = if (level == 0 && hollowZero) cellPaint.strokeWidth * 0.5f else 0f
-                    rect.set(inset, y + inset, cell - inset, y + cell - inset)
-                    canvas.drawRoundRect(rect, (r - inset).coerceAtLeast(0f), (r - inset).coerceAtLeast(0f), cellPaint)
+                    rect.set(0f, y, cell, y + cell)
+                    canvas.drawRoundRect(rect, r, r, cellPaint)
                 }
                 return
             }
@@ -1176,15 +1230,13 @@ internal class HeatmapStripView(
                 val code = data[index]
                 if (code < '0' || code > '5') continue
                 val level = (code - '0').coerceAtMost(pal.size - 1)
-                val isHollow = level == 0 && hollowZero
-                val color = if (isHollow) zeroStrokeColor else pal[level]
+                val color = pal[level]
                 val baseCy = row * step + cell * 0.5f
                 val cy = midY + (baseCy - midY) * rowPull
                 val centerFactor = if (ROWS > 1) 1f - 2f * row / (ROWS - 1f) else 0f
                 val skewY = skewDir * centerFactor * 0.22f * (1f - eased)
 
-                cellPaint.style = if (isHollow) Paint.Style.STROKE else Paint.Style.FILL
-                cellPaint.strokeWidth = maxOf(1f, density * 1.2f)
+                cellPaint.style = Paint.Style.FILL
                 cellPaint.color = color
                 cellPaint.alpha = (Color.alpha(color) * alphaFrac).roundToInt().coerceIn(0, 255)
 
@@ -1194,9 +1246,8 @@ internal class HeatmapStripView(
                 if (skewY != 0f) {
                     canvas.skew(0f, skewY)
                 }
-                val inset = if (isHollow) cellPaint.strokeWidth * 0.5f else 0f
-                rect.set(localLeft + inset, -cell * 0.5f + inset, localRight - inset, cell * 0.5f - inset)
-                canvas.drawRoundRect(rect, (r - inset).coerceAtLeast(0f), (r - inset).coerceAtLeast(0f), cellPaint)
+                rect.set(localLeft, -cell * 0.5f, localRight, cell * 0.5f)
+                canvas.drawRoundRect(rect, r, r, cellPaint)
                 canvas.restore()
             }
         }
