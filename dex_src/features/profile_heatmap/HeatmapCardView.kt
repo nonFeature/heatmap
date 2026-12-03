@@ -104,6 +104,7 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
     private var layoutGap = largeGap
     private var layoutMonth = largeMonth
     private var layoutLabels = true
+    private var layoutLabelAlpha = 1f
     private var layoutGutter = weekdayWidth
 
     protected var cardBgColor = 0
@@ -112,8 +113,28 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
     private var showLineDivider = false
     private var bottomDividerColor = 0
     private var paletteAnimator: ValueAnimator? = null
+    private var layoutAnimator: ValueAnimator? = null
+    private var pendingLayoutAnimation: LayoutMetrics? = null
+    private var snapLayoutOnNextMeasure = true
+    private var layoutAnimationActive = false
+    private var layoutAnimationStartHeight = 0f
+    private var layoutAnimationEndHeight = 0f
+    private var resizeTransitionRequested = false
 
-    /** Height is animated between 0 and the full row, so rows below slide instead of jumping. */
+    private var scrollHost: Any? = null
+    private var scrollKind = ""
+    private var pendingScrollRestore: Int? = null
+    private var suppressScrollSave = false
+
+    private data class LayoutMetrics(
+        val mode: Layout,
+        val cell: Float,
+        val gap: Float,
+        val month: Float,
+        val labels: Boolean,
+        val gutter: Float,
+    )
+
     private var curHeight = 0f
     private var targetHeight = 0
     private var animator: ValueAnimator? = null
@@ -189,10 +210,36 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
      * Появление/исчезновение данных анимирует сам RecyclerView через updateListAnimated.
      * Возвращает true, если это был режимный свитч на видимой карточке.
      */
+    protected fun prepareForBind(newHost: Any?, kind: String) {
+        val hostChanged = scrollHost !== newHost || scrollKind != kind
+        val initialContent = !hadContent
+        if (!hostChanged && !initialContent) return
+        scrollHost = newHost
+        scrollKind = kind
+        snapLayoutOnNextMeasure = hostChanged || initialContent
+        snapNext = snapLayoutOnNextMeasure
+        layoutAnimator?.cancel()
+        layoutAnimator = null
+        pendingLayoutAnimation = null
+        layoutAnimationActive = false
+        pendingScrollRestore = if (hostChanged || initialContent) HeatmapHook.restoredScrollPosition(newHost, kind) else null
+        scroll.onPositionChanged = { position ->
+            if (!suppressScrollSave) {
+                HeatmapHook.rememberScrollPosition(scrollHost, scrollKind, position)
+            }
+        }
+        if (pendingScrollRestore != null) {
+            pendingScrollEnd = false
+        } else if (hostChanged || initialContent) {
+            pendingScrollEnd = true
+        }
+    }
+
     protected fun updateHeightAnimationState(modeChanged: Boolean): Boolean {
         val content = hasContent()
-        val animatedSwitch = hadContent && content && modeChanged
+        val animatedSwitch = !snapLayoutOnNextMeasure && hadContent && content && modeChanged
         snapNext = !animatedSwitch
+        resizeTransitionRequested = resizeTransitionRequested || animatedSwitch
         hadContent = content
         return animatedSwitch
     }
@@ -200,6 +247,25 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
     /** Смена режима из подкласса (WakaTime display mode): ресайз анимируется, если карточка видима. */
     protected fun animateNextResize() {
         snapNext = !hadContent
+        resizeTransitionRequested = hadContent
+    }
+
+    private fun measureContentHeightFor(metrics: LayoutMetrics): Int {
+        val oldMode = layout
+        val oldCell = layoutCell
+        val oldGap = layoutGap
+        val oldMonth = layoutMonth
+        val oldLabels = layoutLabels
+        val oldGutter = layoutGutter
+        applyLayoutMetrics(metrics)
+        val result = measureContentHeight(width)
+        layout = oldMode
+        layoutCell = oldCell
+        layoutGap = oldGap
+        layoutMonth = oldMonth
+        layoutLabels = oldLabels
+        layoutGutter = oldGutter
+        return result
     }
 
     /** Re-reads colours from the host's ResourcesProvider (including ProfileColorTheme transitions). */
@@ -279,7 +345,13 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
         cancelAnimator()
         paletteAnimator?.cancel()
         paletteAnimator = null
+        layoutAnimator?.cancel()
+        layoutAnimator = null
+        pendingLayoutAnimation = null
+        layoutAnimationActive = false
+        pendingScrollRestore = null
         scroll.cancelPendingScroll()
+        scroll.onPositionChanged = null
         host = null
     }
 
@@ -288,8 +360,6 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
         if (this.cardViewMode == normalized) return
         this.cardViewMode = normalized
         snapNext = !hadContent
-        pendingScrollEnd = true
-        if (gridVisible()) pulseGrid()
         requestLayout()
         invalidate()
     }
@@ -298,14 +368,6 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
         if (this.cardNeedsDivider == needs) return
         this.cardNeedsDivider = needs
         invalidate()
-    }
-
-    /** Короткий фейд при смене типа графика, чтобы клетки не прыгали сухим скачком. */
-    protected fun pulseGrid() {
-        if (!strip.isAttachedToWindow) return
-        strip.animate().cancel()
-        strip.alpha = 0.55f
-        strip.animate().alpha(1f).setDuration(180L).setInterpolator(DecelerateInterpolator()).start()
     }
 
     override fun dispatchSetPressed(pressed: Boolean) {}
@@ -360,19 +422,94 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
                 labels = true
             }
         }
-        val gutter = if (labels) weekdayWidth else 0f
-        if (mode != layout || cell != layoutCell || gap != layoutGap || month != layoutMonth || labels != layoutLabels) {
-            layout = mode
-            layoutCell = cell
-            layoutGap = gap
-            layoutMonth = month
-            layoutLabels = labels
-            layoutGutter = gutter
-            strip.setMetrics(cell, gap, month, month > 0f)
-            // Start at the latest weeks (right edge) for both scrollable layouts (LARGE and FULL).
-            pendingScrollEnd = true
+        val target = LayoutMetrics(mode, cell, gap, month, labels, if (labels) weekdayWidth else 0f)
+        val current = LayoutMetrics(layout, layoutCell, layoutGap, layoutMonth, layoutLabels, layoutGutter)
+        if (layoutAnimator != null) return
+        if (target == current) {
+            if (resizeTransitionRequested && layoutAnimator == null && pendingLayoutAnimation == null && hadContent && isAttachedToWindow) {
+                pendingLayoutAnimation = current
+                post {
+                    if (isAttachedToWindow && pendingLayoutAnimation == current) animateLayoutTo(current)
+                }
+            }
+            return
+        }
+        if (pendingLayoutAnimation == target) return
+        if (snapLayoutOnNextMeasure || !hadContent || !isAttachedToWindow) {
+            applyLayoutMetrics(target)
+            snapLayoutOnNextMeasure = false
+        } else {
+            pendingLayoutAnimation = target
+            if (isInLayout) {
+                post {
+                    if (isAttachedToWindow && pendingLayoutAnimation == target) animateLayoutTo(target)
+                }
+            } else {
+                animateLayoutTo(target)
+            }
         }
     }
+
+    private fun applyLayoutMetrics(metrics: LayoutMetrics) {
+        layout = metrics.mode
+        layoutCell = metrics.cell
+        layoutGap = metrics.gap
+        layoutMonth = metrics.month
+        layoutLabels = metrics.labels
+        layoutGutter = metrics.gutter
+        layoutLabelAlpha = if (metrics.labels) 1f else 0f
+        strip.setLabelAlpha(layoutLabelAlpha)
+        strip.setMetrics(metrics.cell, metrics.gap, metrics.month, metrics.month > 0f)
+    }
+
+    private fun animateLayoutTo(target: LayoutMetrics) {
+        if (layoutAnimator != null) return
+        pendingLayoutAnimation = null
+        val from = LayoutMetrics(layout, layoutCell, layoutGap, layoutMonth, layoutLabels, layoutGutter)
+        layoutAnimationStartHeight = curHeight
+        layoutAnimationEndHeight = measureContentHeightFor(target).toFloat()
+        layoutAnimationActive = true
+        val value = ValueAnimator.ofFloat(0f, 1f)
+        value.duration = 260L
+        value.interpolator = DecelerateInterpolator()
+        value.addUpdateListener { anim ->
+            val amount = anim.animatedValue as Float
+            val labels = if (from.labels == target.labels) from.labels else amount >= 0.5f
+            applyLayoutMetrics(
+                LayoutMetrics(
+                    if (amount < 0.5f) from.mode else target.mode,
+                    lerpMetric(from.cell, target.cell, amount),
+                    lerpMetric(from.gap, target.gap, amount),
+                    lerpMetric(from.month, target.month, amount),
+                    labels,
+                    lerpMetric(from.gutter, target.gutter, amount),
+                ),
+            )
+            layoutLabelAlpha = if (from.labels == target.labels) 1f else if (amount < 0.5f) 1f - amount * 2f else amount * 2f - 1f
+            strip.setLabelAlpha(layoutLabelAlpha)
+            curHeight = layoutAnimationStartHeight + (layoutAnimationEndHeight - layoutAnimationStartHeight) * amount
+            targetHeight = layoutAnimationEndHeight.roundToInt()
+            requestLayout()
+            invalidate()
+        }
+        value.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                applyLayoutMetrics(target)
+                layoutAnimationActive = false
+                resizeTransitionRequested = false
+                snapLayoutOnNextMeasure = false
+                curHeight = layoutAnimationEndHeight
+                targetHeight = layoutAnimationEndHeight.roundToInt()
+                if (layoutAnimator === value) layoutAnimator = null
+                requestLayout()
+                invalidate()
+            }
+        })
+        layoutAnimator = value
+        value.start()
+    }
+
+    private fun lerpMetric(from: Float, to: Float, amount: Float): Float = from + (to - from) * amount
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
@@ -410,22 +547,33 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
         scroll.layout(contentLeft, contentTop, contentLeft + viewport, contentTop + scroll.measuredHeight)
 
         val maxScroll = (strip.measuredWidth - viewport).coerceAtLeast(0)
-        if (pendingScrollEnd) {
+        val restored = pendingScrollRestore
+        if (restored != null) {
+            pendingScrollRestore = null
+            suppressScrollSave = true
+            scroll.scrollTo(restored.coerceIn(0, maxScroll), 0)
+            suppressScrollSave = false
+        } else if (pendingScrollEnd) {
             pendingScrollEnd = false
+            suppressScrollSave = true
             if (scroll.scrollX != maxScroll) {
                 scroll.scrollTo(maxScroll, 0)
             }
+            suppressScrollSave = false
             if (maxScroll > 0) {
                 scroll.scheduleScrollEndCheck(maxScroll)
             }
         } else if (maxScroll == 0 && scroll.scrollX != 0) {
+            suppressScrollSave = true
             scroll.scrollTo(0, 0)
+            suppressScrollSave = false
         }
         scroll.syncEdgeEffects(scroll.scrollX, viewport)
     }
 
     /** Native-like growth: the row animates its own height, so the cells below slide with it. */
     private fun applyTarget(target: Int) {
+        if (layoutAnimationActive || pendingLayoutAnimation != null) return
         if (target == targetHeight && !snapNext) return
         val snap = snapNext || (curHeight == 0f && target == 0)
         if (snap) {
@@ -937,7 +1085,10 @@ class HeatmapScrollContainer(
     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
         super.onScrollChanged(l, t, oldl, oldt)
         syncEdgeEffects(l, width)
+        onPositionChanged?.invoke(l)
     }
+
+    var onPositionChanged: ((Int) -> Unit)? = null
 
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
@@ -1066,6 +1217,10 @@ class HeatmapStripView(
         this.palette = palette
         monthsView.setLabelColor(labelColor)
         invalidateColumns()
+    }
+
+    fun setLabelAlpha(alpha: Float) {
+        monthsView.setLabelAlpha(alpha)
     }
 
     fun bind(levels: String, cols: Int, palette: IntArray, startIso: String, labelColor: Int) {
@@ -1281,6 +1436,7 @@ class HeatmapStripView(
 
         private var start: Date? = null
         private var labelColor: Int = Color.GRAY
+        private var labelAlpha: Float = 1f
         private var labels: List<MonthLabel> = emptyList()
 
         fun bind(startIso: String, cols: Int, cell: Float, gap: Float, show: Boolean, color: Int) {
@@ -1291,6 +1447,13 @@ class HeatmapStripView(
                 null
             }
             rebuild(cols, cell, gap, show)
+        }
+
+        fun setLabelAlpha(alpha: Float) {
+            val next = alpha.coerceIn(0f, 1f)
+            if (labelAlpha == next) return
+            labelAlpha = next
+            invalidate()
         }
 
         fun setLabelColor(color: Int) {
@@ -1338,13 +1501,15 @@ class HeatmapStripView(
         }
 
         override fun onDraw(canvas: Canvas) {
-            if (labels.isEmpty() || height <= 0) return
+            if (labels.isEmpty() || height <= 0 || labelAlpha <= 0f) return
             val y = height - 3f * density
             monthPaint.color = labelColor
+            monthPaint.alpha = (labelAlpha * 255f).roundToInt().coerceIn(0, 255)
             for (i in labels.indices) {
                 val item = labels[i]
                 canvas.drawText(item.text, item.x, y, monthPaint)
             }
+            monthPaint.alpha = 255
         }
     }
 }

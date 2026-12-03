@@ -66,15 +66,13 @@ class WakatimeRowView(context: Context) : HeatmapCardView(context) {
         needsDivider: Boolean = false,
     ) {
         if (host != null) this.host = host
+        prepareForBind(host, cardKind)
 
         // "service" из prefs означает «цвет этого сервиса»; WakaTime — синий.
         val spec = if (paletteSpec == "service") "service:wk" else paletteSpec
         val normalizedDisplay = normalizeDisplayMode(display)
         val modeChanged = this.cardViewMode != view || this.displayMode != normalizedDisplay
-        val firstGrid = this.levels.isNullOrEmpty() && levels.isNotEmpty()
-        val shapeChanged = this.cols != 0 && (this.cols != cols || this.start != start)
         val dataChanged = this.levels != levels || this.cols != cols || this.start != start || this.paletteSpec != spec
-        if (firstGrid || shapeChanged || modeChanged) pendingScrollEnd = true
 
         this.login = login?.takeIf { it.isNotEmpty() }
         this.wakaId = wakaId
@@ -99,7 +97,7 @@ class WakatimeRowView(context: Context) : HeatmapCardView(context) {
         if (showGrid && (dataChanged || paletteUpdated)) {
             strip.bind(levels, cols, palette, start, secondaryOrGray())
         }
-        if (modeChanged && showGrid) pulseGrid()
+        if (modeChanged && showGrid) requestLayout()
 
         rebuildLayouts(width)
         requestLayout()
@@ -129,9 +127,9 @@ class WakatimeRowView(context: Context) : HeatmapCardView(context) {
         val showGrid = shouldShowGrid()
         scroll.visibility = if (showGrid) VISIBLE else GONE
         if (showGrid) {
-            pendingScrollEnd = true
+            pendingScrollEnd = false
             strip.bind(levels ?: "", cols, palette, start, secondaryOrGray())
-            pulseGrid()
+            requestLayout()
         }
         rebuildLayouts(width)
         requestLayout()

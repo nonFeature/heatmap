@@ -25,14 +25,12 @@ class HeatmapRowView(context: Context) : HeatmapCardView(context) {
         needsDivider: Boolean = false,
     ) {
         if (host != null) this.host = host
+        prepareForBind(host, cardKind)
 
         // "service" из prefs означает «цвет этого сервиса»; GitHub — зелёный.
         val spec = if (paletteSpec == "service") "service:gh" else paletteSpec
         val modeChanged = this.cardViewMode != view
-        val firstData = this.levels.isNullOrEmpty() && !levels.isNullOrEmpty()
-        val shapeChanged = this.cols != 0 && (this.cols != cols || this.start != start)
         val dataChanged = this.levels != levels || this.cols != cols || this.start != start || this.paletteSpec != spec
-        if (firstData || shapeChanged || modeChanged) pendingScrollEnd = true
 
         this.login = login
         this.levels = levels
@@ -52,7 +50,7 @@ class HeatmapRowView(context: Context) : HeatmapCardView(context) {
         if (dataChanged || paletteUpdated) {
             strip.bind(levels ?: "", cols, palette, start, secondaryOrGray())
         }
-        if (animatedSwitch) pulseGrid()
+        if (animatedSwitch) requestLayout()
 
         requestLayout()
         invalidate()
