@@ -9,21 +9,15 @@ from ..utils.dex_utils import CARD_ORDERS, PALETTES, VIEW_MODES, WAKA_DISPLAY_MO
 class Keys:
     bound_login = "bound_login"
     tos_accepted = "tos_accepted"
-    view_mode = "view_mode"
     gh_view = "gh_view"
     waka_view = "waka_view"
     card_order = "card_order"
     waka_display = "waka_display"
     prefs_customized = "prefs_customized"
     waka_bound = "waka_bound"
-    waka_key = "waka_key"
-    view_order = "view_order"
     gh_palette = "gh_palette"
     wk_palette = "wk_palette"
-    palette_order = "palette_order"
-    legacy_palette = "palette"
 
-    # Алиасы для поиска настроек и копирования диплинка долгим тапом.
     page_bindings = "heatmap_bindings"
     page_appearance = "heatmap_appearance"
     action_check = "heatmap_check"
@@ -74,11 +68,7 @@ def get_bindings_settings(plugin: Any) -> list[Any]:
                 waka_display = f"@{waka_username}" if waka_username else waka_name
             except Exception:
                 waka_display = ""
-    if "profile_ok" in waka_info:
-        waka_ok = bool(waka_info["profile_ok"])
-    else:
-        # Старый кеш без флага: heatmap был только при открытом профиле.
-        waka_ok = bool(waka_info.get("heatmap"))
+    waka_ok = bool(waka_info.get("profile_ok"))
 
     rows: list[Any] = []
     rows.extend(
@@ -91,13 +81,11 @@ def get_bindings_settings(plugin: Any) -> list[Any]:
             unlink_alias=Keys.unlink_github,
         )
     )
-    # OAuth-подсказка нужна только пока привязки нет; про профиль — пока он не в порядке.
     waka_hints: list[str] = []
     if not waka_bound:
         waka_hints = [t("waka_key_hint"), t("waka_public_hint")]
     elif not waka_ok:
         waka_hints = [t("waka_public_hint")]
-    # WakaTime: OAuth-токен вводится один раз и сразу уходит боту, локально не хранится.
     rows.extend(
         _service_section(
             title=t("section_wakatime"),
@@ -118,22 +106,6 @@ def get_bindings_settings(plugin: Any) -> list[Any]:
     return rows
 
 
-def _read_setting_mode(plugin: Any, key: str, modes: tuple[str, ...]) -> str:
-    try:
-        idx = int(plugin.get_setting(key, 0) or 0)
-    except (TypeError, ValueError):
-        idx = 0
-    return modes[idx] if 0 <= idx < len(modes) else modes[0]
-
-
-def _legacy_view_default(plugin: Any) -> int:
-    try:
-        idx = int(plugin.get_setting(Keys.view_mode, 0) or 0)
-    except (TypeError, ValueError):
-        idx = 0
-    return idx if 0 <= idx < len(VIEW_MODES) else 0
-
-
 def _setting_index(plugin: Any, key: str, size: int) -> int:
     try:
         idx = int(plugin.get_setting(key, 0) or 0)
@@ -142,8 +114,7 @@ def _setting_index(plugin: Any, key: str, size: int) -> int:
     return idx if 0 <= idx < size else 0
 
 
-def _palette_modes(plugin: Any) -> tuple[str, ...]:
-    # «Из профиля» — только для Telegram Premium: без него peer-цвета нет.
+def palette_modes(plugin: Any) -> tuple[str, ...]:
     has_premium = getattr(plugin, "has_premium", None)
     if callable(has_premium) and has_premium():
         return PALETTES
@@ -151,11 +122,9 @@ def _palette_modes(plugin: Any) -> tuple[str, ...]:
 
 
 def get_appearance_settings(plugin: Any) -> list[Any]:
-    # Оформление есть только у привязанных сервисов: нет привязки — нет настроек.
     bound = bool(str(plugin.get_setting(Keys.bound_login, "") or "").strip())
     waka_bound = bool(str(plugin.get_setting(Keys.waka_bound, "") or "").strip())
-    waka_heatmap_on = _read_setting_mode(plugin, Keys.waka_display, WAKA_DISPLAY_MODES) != "stats"
-    view_default = _legacy_view_default(plugin)
+    waka_heatmap_on = WAKA_DISPLAY_MODES[_setting_index(plugin, Keys.waka_display, len(WAKA_DISPLAY_MODES))] != "stats"
     rows: list[Any] = []
     if not bound and not waka_bound:
         rows.append(Text(text=t("appearance_needs_link")))
@@ -165,7 +134,7 @@ def get_appearance_settings(plugin: Any) -> list[Any]:
             Selector(
                 key=Keys.gh_view,
                 text=t("gh_view_label"),
-                default=view_default,
+                default=0,
                 items=[t(f"view_{mode}") for mode in VIEW_MODES],
                 on_change=plugin.gh_view_changed,
                 link_alias=Keys.gh_view,
@@ -176,20 +145,20 @@ def get_appearance_settings(plugin: Any) -> list[Any]:
             Selector(
                 key=Keys.waka_view,
                 text=t("waka_view_label"),
-                default=view_default,
+                default=0,
                 items=[t(f"view_{mode}") for mode in VIEW_MODES],
                 on_change=plugin.waka_view_changed,
                 link_alias=Keys.waka_view,
             )
         )
-    palette_modes = _palette_modes(plugin)
-    palette_items = [t(f"palette_{mode}") for mode in palette_modes]
+    modes = palette_modes(plugin)
+    palette_items = [t(f"palette_{mode}") for mode in modes]
     if bound:
         rows.append(
             Selector(
                 key=Keys.gh_palette,
                 text=t("palette_gh_label"),
-                default=_setting_index(plugin, Keys.gh_palette, len(palette_modes)),
+                default=_setting_index(plugin, Keys.gh_palette, len(modes)),
                 items=palette_items,
                 on_change=plugin.gh_palette_changed,
                 link_alias=Keys.gh_palette,
@@ -200,7 +169,7 @@ def get_appearance_settings(plugin: Any) -> list[Any]:
             Selector(
                 key=Keys.wk_palette,
                 text=t("palette_wk_label"),
-                default=_setting_index(plugin, Keys.wk_palette, len(palette_modes)),
+                default=_setting_index(plugin, Keys.wk_palette, len(modes)),
                 items=palette_items,
                 on_change=plugin.wk_palette_changed,
                 link_alias=Keys.wk_palette,

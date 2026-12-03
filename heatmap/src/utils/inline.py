@@ -16,7 +16,7 @@ class InlineError(Exception):
     pass
 
 
-def _where(exc: BaseException) -> str:
+def _exc_origin(exc: BaseException) -> str:
     frames = traceback.extract_tb(exc.__traceback__) if exc.__traceback__ else []
     if not frames:
         return ""
@@ -40,14 +40,6 @@ def parse_answer(text: str) -> tuple[str, str, str]:
 
 
 def parse_info(text: str) -> tuple[str | None, str | None, str | None] | None:
-    """Разбор ответа `u`: «info gh=<login> wk=<uuid> prefs=<...>».
-
-    Пустые поля бот не печатает; prefs содержит «=», поэтому каждое поле
-    режется по первому «=», а не по позиции. Порядок полей не важен.
-
-    None целиком — ответ не про профиль (другая команда или мусор).
-    (None, None, None) — «none»: у профиля ничего нет.
-    """
     kind, value, extra = parse_answer(text)
     if kind == "none":
         return None, None, None
@@ -61,7 +53,7 @@ def parse_info(text: str) -> tuple[str | None, str | None, str | None] | None:
     return fields["gh"], fields["wk"], fields["prefs"]
 
 
-def _items(value: Any) -> list[Any]:
+def _as_list(value: Any) -> list[Any]:
     if value is None:
         return []
     if isinstance(value, (list, tuple)):
@@ -87,7 +79,7 @@ def _items(value: Any) -> list[Any]:
 
 
 def _answer_text(response: Any) -> str:
-    results = _items(getattr(response, "results", None))
+    results = _as_list(getattr(response, "results", None))
     for item in results:
         send_message = getattr(item, "send_message", None)
         if send_message is not None:
@@ -184,7 +176,7 @@ def _resolve_bot_user(controller: Any, username: str, timeout: float, account: i
             controller.putUsers(raw_users, False)
     except Exception:
         pass
-    users = _items(raw_users)
+    users = _as_list(raw_users)
     if not users:
         return None
     target = None
@@ -207,7 +199,7 @@ def ask(username: str, query: str, timeout: float = INLINE_TIMEOUT, account: int
     except InlineError:
         raise
     except Exception as exc:
-        raise InlineError(f"{type(exc).__name__}: {exc}{_where(exc)}") from exc
+        raise InlineError(f"{type(exc).__name__}: {exc}{_exc_origin(exc)}") from exc
 
 
 def _ask(username: str, query: str, timeout: float = INLINE_TIMEOUT, account: int | None = None) -> str:
@@ -235,7 +227,7 @@ def _ask(username: str, query: str, timeout: float = INLINE_TIMEOUT, account: in
 
     text = _answer_text(response)
     if not text:
-        results = _items(getattr(response, "results", None))
+        results = _as_list(getattr(response, "results", None))
         kinds = ",".join(type(item).__name__ for item in results[:3])
         raise InlineError(f"empty answer: results={len(results)} [{kinds}]")
     return text

@@ -8,7 +8,6 @@ from ..utils.log_utils import log_event, log_once
 VIEW_AUTO = "auto"
 VIEW_MODES = ("auto", "compact", "large", "full")
 
-# Порядок карточек в профиле и режим карточки WakaTime.
 CARD_ORDERS = ("github_first", "wakatime_first")
 WAKA_DISPLAY_MODES = ("both", "heatmap", "stats")
 PALETTES = ("theme", "mono", "service", "music", "profile")
@@ -18,11 +17,6 @@ DEX_ASSET_CANDIDATES = ("dex/gh_heatmap.dex", "gh_heatmap.dex")
 
 
 def res_path(rel: str) -> str | None:
-    """Абсолютный путь к файлу из res/ распакованного плагина.
-
-    Работает там, где `__file__` entry-модуля пуст (main.py его не имеет,
-    а этот модуль — имеет): так же резолвится DEX-фолбэк.
-    """
     try:
         here = os.path.dirname(os.path.abspath(__file__))
         base = os.path.normpath(os.path.join(here, "..", ".."))
@@ -33,9 +27,6 @@ def res_path(rel: str) -> str | None:
 
 
 def load_svg_bitmap(rel: str, width: int = 96, height: int = 96) -> Any:
-    """SVG из res/ -> Bitmap через elyx (SvgHelper). Вызывать из этого модуля:
-    фасад elyx и __file__ на устройстве живут только в пакетных модулях плагина,
-    а не в entry-модуле main.py."""
     try:
         from elyx import assets as _assets
     except Exception:
@@ -63,8 +54,7 @@ def load_svg_bitmap(rel: str, width: int = 96, height: int = 96) -> Any:
     return None
 
 
-def debug_res_layout() -> str:
-    """Одна диагностическая строка: откуда грузится res/ на устройстве."""
+def describe_res_layout() -> str:
     try:
         here = os.path.dirname(os.path.abspath(__file__))
         base = os.path.normpath(os.path.join(here, "..", ".."))
@@ -79,7 +69,6 @@ def debug_res_layout() -> str:
         return f"diag {exc!r}"
 
 
-# SDK find_class() adapts numeric wrappers, so ids and counts travel as strings.
 SIG_LOAD = ("java.lang.ClassLoader",)
 SIG_UNLOAD = ()
 SIG_SET_HEATMAP = ("java.lang.String",) * 9
@@ -406,12 +395,10 @@ class NativeBridge:
             self._fail("clearProfilePrefs", exc)
 
     def set_edit_listener(self, listener: Any) -> None:
-        """listener — java.lang.Runnable (например, android_utils.R)."""
         if not self.is_loaded():
             self._log_once("edit-skip", "set_edit_listener skipped: not loaded")
             return
         if listener is None:
-            # None -> null varargs в Method.invoke: «Wrong number of arguments; expected 1, got 0».
             self._log_once("edit-none", "set_edit_listener skipped: no listener")
             return
         try:
@@ -420,7 +407,6 @@ class NativeBridge:
             self._fail("setEditListener", exc)
 
     def set_service_icon(self, name: str, bitmap: Any) -> None:
-        """Иконка сервиса для заголовка карточки: Bitmap сыплется в DEX как есть."""
         if not self.is_loaded():
             return
         if bitmap is None:
@@ -442,7 +428,6 @@ class NativeBridge:
             return 0, ""
 
     def get_edit_anchor(self) -> Any:
-        """View зажатой карточки (android.view.View) или None."""
         if not self.is_loaded():
             return None
         try:

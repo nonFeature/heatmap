@@ -16,7 +16,6 @@ MAX_STALE = 14 * 86400
 BINDINGS_FILE = "bindings.json"
 BINDINGS_MAX = 500
 
-# Поле remember_binding не трогаем.
 _KEEP = object()
 
 
@@ -28,7 +27,7 @@ class HeatmapStore:
         self._lock = threading.Lock()
         self._dir = os.path.join(get_cache_dir(), "gh_heatmap")
 
-    def data(self, login: str) -> dict | None:
+    def github_data(self, login: str) -> dict | None:
         with self._lock:
             cached = self._data.get(login)
         if cached is not None:
@@ -39,7 +38,7 @@ class HeatmapStore:
                 self._data[login] = loaded
         return loaded
 
-    def remember(self, login: str, data: dict) -> None:
+    def remember_github(self, login: str, data: dict) -> None:
         with self._lock:
             self._data[login] = data
         self._save_disk(login, data)
@@ -67,7 +66,7 @@ class HeatmapStore:
         self._save_waka_disk(waka_id, data)
 
     @staticmethod
-    def is_fresh(data: dict) -> bool:
+    def is_github_fresh(data: dict) -> bool:
         return (int(time.time()) - int(data.get("ts", 0))) <= CACHE_TTL
 
     @staticmethod
@@ -169,7 +168,7 @@ class HeatmapStore:
             path = self._path(login)
         except Exception:
             return
-        self._write_json(path, {k: v for k, v in data.items() if k != "login"})
+        self._write_json(path, dict(data))
 
     def _load_waka_disk(self, waka_id: str) -> dict | None:
         try:
@@ -190,10 +189,7 @@ class HeatmapStore:
             return
         self._write_json(path, dict(data))
 
-    # --- Кеш привязок: tg_id -> github-логин / wakatime uuid / prefs. ---
-
     def bindings(self) -> dict[str, dict]:
-        """Вся карта привязок (лениво читается с диска один раз)."""
         with self._lock:
             if self._bindings is not None:
                 return self._bindings
@@ -224,7 +220,6 @@ class HeatmapStore:
         return fresh
 
     def binding(self, dialog_id: int) -> dict | None:
-        """Запись вида {"gh": str, "gh_ts": int, "wk": ..., "prefs": ...} или None."""
         try:
             return self.bindings().get(str(int(dialog_id)))
         except Exception:
@@ -262,20 +257,15 @@ class HeatmapStore:
         except Exception:
             pass
 
-    # --- Инвалидация для force-обновления: данные помечаются протухшими, ---
-
     def _mark_stale(self, data: dict, ttl: int) -> dict:
-        # Не 0, а «чуть старше TTL»: ts=0 старше MAX_STALE и был бы выкинут как мусор,
-        # а так запись показывается, пока идёт повторный запрос.
         data["ts"] = int(time.time()) - ttl - 60
         return data
 
     def invalidate(self, login: str) -> None:
-        """GitHub-данные логина больше не свежие: старое показываем, пока идёт запрос."""
         login = clean_login(login)
         if not login:
             return
-        data = self.data(login)
+        data = self.github_data(login)
         if data is None:
             return
         with self._lock:
@@ -294,7 +284,6 @@ class HeatmapStore:
         self._save_waka_disk(waka_id, self._waka_data[waka_id])
 
     def invalidate_binding(self, dialog_id: int) -> None:
-        """Сбросить метки времени привязки: следующее чтение уйдёт к боту."""
         try:
             items = self.bindings()
             entry = items.get(str(int(dialog_id)))

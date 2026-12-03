@@ -1,7 +1,11 @@
-import json
 from pathlib import Path
 
 from hook_utils import find_class
+
+try:
+    import yaml
+except Exception:
+    yaml = None
 
 _DEFAULT_LANG = "en"
 _SUPPORTED_LANGS = ("ru", "en")
@@ -48,23 +52,23 @@ def _load_catalog(lang: str) -> dict[str, str]:
     if cached is not None:
         return cached
 
-    locales_dir = Path(__file__).resolve().parents[1] / "locales"
-    path = locales_dir / f"strings_{lang}.json"
-    if not path.is_file():
-        path = locales_dir / f"strings_{_DEFAULT_LANG}.json"
-    if path.is_file():
-        try:
-            raw = path.read_text(encoding="utf-8")
-            # Строки с # — комментарии к секциям, json.loads их не понимает.
-            clean = "\n".join(line for line in raw.splitlines() if not line.lstrip().startswith("#"))
-            data = json.loads(clean)
-            if isinstance(data, dict):
-                loaded = {str(k): str(v) for k, v in data.items()}
-                _CATALOG[lang] = loaded
-                return loaded
-        except Exception:
-            pass
     _CATALOG[lang] = {}
+    if yaml is None:
+        return {}
+
+    locales_dir = Path(__file__).resolve().parents[1] / "locales"
+    for name in (f"strings_{lang}.yaml", f"strings_{_DEFAULT_LANG}.yaml"):
+        path = locales_dir / name
+        if not path.is_file():
+            continue
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(data, dict):
+            loaded = {str(k): str(v) for k, v in data.items()}
+            _CATALOG[lang] = loaded
+            return loaded
     return {}
 
 

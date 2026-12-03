@@ -1,10 +1,3 @@
-# type: ignore
-"""Брендинг-шапка экрана настроек: логотип, имя, описание.
-
-Повторяет шапку LiteGram: вставляем первый UItem в PluginSettingsActivity.fillItems,
-только для нашего плагина и только на корневом экране (в сабфрагментах уже есть свой колбэк).
-"""
-
 import weakref
 from typing import Any
 
@@ -93,12 +86,10 @@ def _create_header(context: Any, name: str, icon_spec: str, description: str) ->
         except Exception:
             pass
         _set_header_icon(image_view, icon_spec)
-        # Плейсхолдер-стикер грузится мимо обычного setImage — ставим радиус ещё раз.
         try:
             image_view.setRoundRadius(radius)
         except Exception:
             pass
-        # Страховка: клипаем вью по скруглённому контуру, если стикер рисуется мимо ресивера.
         try:
             gradient_drawable = find_class("android.graphics.drawable.GradientDrawable")
             shape = gradient_drawable()

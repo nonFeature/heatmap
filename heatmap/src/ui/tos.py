@@ -48,7 +48,6 @@ def show_tos(plugin: Any) -> bool:
     builder.show()
     plugin._tos_dialog = builder
     if not accepted:
-        # Пока соглашение не принято, закрыть окно тапом мимо или кнопкой «Назад» нельзя.
         builder.set_cancelable(False)
         builder.set_canceled_on_touch_outside(False)
     return True

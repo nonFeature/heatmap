@@ -76,6 +76,5 @@ def fetch_contributions(login: str) -> dict:
     data = parse_contributions(http_get(GITHUB_CONTRIBUTIONS_URL.format(login=login)))
     if data is None:
         raise RuntimeError("no calendar cells in response")
-    data["login"] = login
     data["ts"] = int(time.time())
     return data
