@@ -1054,7 +1054,8 @@ class GitHubHeatmapPlugin(BasePlugin):
         try:
             answer = ask(self.config.bot, f"w {api_key} {_nonce()}")
         except Exception as exc:
-            log_event(self, "waka-link", f"ask failed {exc!r}")
+            # Не логируем текст исключения: в нём теоретически может оказаться query с ключом.
+            log_event(self, "waka-link", f"ask failed {type(exc).__name__}")
             self._toast(f"{t('link_err_net')} ({exc})", error=True)
             return
         kind, value, _ = parse_answer(answer)

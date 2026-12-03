@@ -620,15 +620,24 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
                 val colors = HeatmapHook.musicCoverPalette(host)
                 if (colors != null) {
                     val themeBg = Color.rgb(Color.red(bgRaw), Color.green(bgRaw), Color.blue(bgRaw))
-                    val cardBg = if (colors[0] != 0) compositeOver(colors[0], themeBg) else themeBg
-                    // Чуть подмешиваем фон карточки в фон темы, иначе серый nowPlaying
-                    // даёт серую хитмапу без градаций.
-                    val base = if (colors[0] != 0) mixRgb(themeBg, cardBg, 0.35f) else themeBg
-                    val rawAccent = if (colors[1] != 0) compositeOver(colors[1], base) else themeAccentRaw
-                    val accent = if (rgbDistance(base, rawAccent) < 28 && themeAccentRaw != 0) {
-                        themeAccentRaw
+                    // Цвета обложки как есть, без подмешивания фона темы.
+                    val base = when {
+                        colors[0] != 0 -> Color.rgb(
+                            Color.red(colors[0]),
+                            Color.green(colors[0]),
+                            Color.blue(colors[0]),
+                        )
+                        colors[1] != 0 -> Color.rgb(
+                            Color.red(colors[1]),
+                            Color.green(colors[1]),
+                            Color.blue(colors[1]),
+                        )
+                        else -> themeBg
+                    }
+                    val accent = if (colors[1] != 0) {
+                        Color.rgb(Color.red(colors[1]), Color.green(colors[1]), Color.blue(colors[1]))
                     } else {
-                        rawAccent
+                        base
                     }
                     return IntArray(6) { idx -> mixRgb(base, accent, if (idx == 0) 0.08f else idx / 5f) }
                 }
@@ -665,13 +674,6 @@ class HeatmapRowView(context: Context) : FrameLayout(context) {
             val g = (Color.green(start) + (Color.green(end) - Color.green(start)) * amount).roundToInt().coerceIn(0, 255)
             val b = (Color.blue(start) + (Color.blue(end) - Color.blue(start)) * amount).roundToInt().coerceIn(0, 255)
             return Color.rgb(r, g, b)
-        }
-
-        private fun rgbDistance(a: Int, b: Int): Int {
-            val dr = Color.red(a) - Color.red(b)
-            val dg = Color.green(a) - Color.green(b)
-            val db = Color.blue(a) - Color.blue(b)
-            return abs(dr) + abs(dg) + abs(db)
         }
 
         internal fun blendPalettes(from: IntArray, to: IntArray, amount: Float): IntArray {
