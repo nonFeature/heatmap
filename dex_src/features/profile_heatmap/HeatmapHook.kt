@@ -94,6 +94,11 @@ object HeatmapHook {
     private val prevSectionIndex = WeakHashMap<Any, Int>()
     private val activeAdapters = Collections.newSetFromMap(WeakHashMap<Any, Boolean>())
     private val hookedListenerClasses = HashSet<Class<*>>()
+    private val listenerAttachLock = Any()
+    private val pendingListListenerAttaches = Collections.newSetFromMap(WeakHashMap<ViewGroup, Boolean>())
+    private val attachedListListenerViews = Collections.newSetFromMap(WeakHashMap<ViewGroup, Boolean>())
+    private var listenerAttachSession = 0L
+    private var listenerAttachmentEnabled = false
     private val hostViews = WeakHashMap<Any, MutableSet<WeakReference<HeatmapRowView>>>()
     private val wakaHostViews = WeakHashMap<Any, MutableSet<WeakReference<WakatimeRowView>>>()
     private var rowFieldCache: List<Field>? = null
@@ -163,8 +168,8 @@ object HeatmapHook {
 
     @JvmStatic
     fun setViewMode(ghView: String, wkView: String) {
-        val nextGh = HeatmapRowView.normalizeViewMode(ghView)
-        val nextWk = HeatmapRowView.normalizeViewMode(wkView)
+        val nextGh = HeatmapCardView.normalizeViewMode(ghView)
+        val nextWk = HeatmapCardView.normalizeViewMode(wkView)
         if (defaultGhView == nextGh && defaultWkView == nextWk) return
         defaultGhView = nextGh
         defaultWkView = nextWk
@@ -265,8 +270,8 @@ object HeatmapHook {
         val next = ProfilePrefs(
             cardOrder = normalizeOrder(order),
             wakaDisplay = WakatimeRowView.normalizeDisplayMode(wakaDisplay),
-            ghView = HeatmapRowView.normalizeViewMode(ghView),
-            wkView = HeatmapRowView.normalizeViewMode(wkView),
+            ghView = HeatmapCardView.normalizeViewMode(ghView),
+            wkView = HeatmapCardView.normalizeViewMode(wkView),
             ghPalette = normalizePalette(ghPalette),
             wkPalette = normalizePalette(wkPalette),
         )
@@ -397,7 +402,9 @@ object HeatmapHook {
     fun requestEdit(anchor: View?, host: Any? = null, kind: String = "github") {
         lastEditDialogId = dialogIdOf(host)
         lastEditKind = kind
-        editAnchorRef = anchor?.let { WeakReference(it) }
+        // The framework child is proxyable in Python and has exactly this card's bounds for ItemOptions.
+        val proxySafeAnchor = (anchor as? HeatmapCardView)?.editAnchor
+        editAnchorRef = proxySafeAnchor?.let { WeakReference(it) }
         val listener = editListener ?: return
         try {
             listener.run()
@@ -421,6 +428,12 @@ object HeatmapHook {
     @JvmStatic
     fun init(cl: ClassLoader, unhooks: MutableList<XC_MethodHook.Unhook> = localUnhooks) {
         rebuildsLeft = 5
+        synchronized(listenerAttachLock) {
+            listenerAttachSession++
+            listenerAttachmentEnabled = true
+            pendingListListenerAttaches.clear()
+            attachedListListenerViews.clear()
+        }
         HeatmapDebug.init(cl)
         classLoader = cl
         themeClass = ReflectionCache.findClass("org.telegram.ui.ActionBar.Theme", cl)
@@ -590,6 +603,9 @@ object HeatmapHook {
                     if (holderCtor == null) return
                     val at = ownIndexFor(outer)
                     val atWaka = ownWakaIndexFor(outer)
+                    if (position == at || position == atWaka) {
+                        attachHostListListeners(outer)
+                    }
                     if (at < 0 && atWaka < 0) return
                     if (position == ownSectionFor(outer)) {
                         param.result = null
@@ -633,6 +649,12 @@ object HeatmapHook {
     @JvmStatic
     fun unload() {
         rebuildsLeft = 0
+        synchronized(listenerAttachLock) {
+            listenerAttachSession++
+            listenerAttachmentEnabled = false
+            pendingListListenerAttaches.clear()
+            attachedListListenerViews.clear()
+        }
         val openHosts = synchronized(ownIndex) { ArrayList<Any>(ownIndex.keys) }
         synchronized(localUnhooks) {
             for (u in localUnhooks) {
@@ -727,8 +749,38 @@ object HeatmapHook {
         }
     }
 
-    private fun attachListListeners(listView: ViewGroup?) {
-        if (listView == null) return
+    /** Retries once after ProfileActivity.createView() has installed RecyclerListView callbacks. */
+    private fun attachHostListListeners(host: Any?) {
+        val listView = ReflectionCache.getFieldValue(host, "listView") as? ViewGroup ?: return
+        val session: Long
+        synchronized(listenerAttachLock) {
+            if (!listenerAttachmentEnabled || attachedListListenerViews.contains(listView)) return
+            if (!pendingListListenerAttaches.add(listView)) return
+            session = listenerAttachSession
+        }
+        listView.post {
+            synchronized(listenerAttachLock) {
+                pendingListListenerAttaches.remove(listView)
+                if (session == listenerAttachSession && listView.isAttachedToWindow) {
+                    if (listenerAttachmentEnabled && attachListListenersLocked(listView)) {
+                        attachedListListenerViews.add(listView)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun attachListListeners(listView: ViewGroup?): Boolean {
+        if (listView == null) return false
+        synchronized(listenerAttachLock) {
+            if (!listenerAttachmentEnabled) return false
+            return attachListListenersLocked(listView)
+        }
+    }
+
+    /** Caller holds listenerAttachLock. True once a long-press listener exists on this list. */
+    private fun attachListListenersLocked(listView: ViewGroup): Boolean {
+        var hasLongListener = false
         for (fieldName in arrayOf(
             "onItemClickListener",
             "onItemClickListenerExtended",
@@ -736,6 +788,9 @@ object HeatmapHook {
             "onItemLongClickListenerExtended",
         )) {
             val listener = ReflectionCache.getFieldValue(listView, fieldName) ?: continue
+            if (fieldName == "onItemLongClickListener" || fieldName == "onItemLongClickListenerExtended") {
+                hasLongListener = true
+            }
             val cls = listener.javaClass
             val shouldHook = synchronized(hookedListenerClasses) {
                 hookedListenerClasses.add(cls)
@@ -746,15 +801,7 @@ object HeatmapHook {
                     val view = param.args.getOrNull(0) ?: return
                     val isLong = (param.method as? Method)?.returnType == Boolean::class.javaPrimitiveType
                     when (view) {
-                        is HeatmapRowView -> {
-                            if (isLong) {
-                                param.result = view.onCardLongClick()
-                            } else {
-                                view.onCardClick()
-                                param.result = null
-                            }
-                        }
-                        is WakatimeRowView -> {
+                        is HeatmapCardView -> {
                             if (isLong) {
                                 param.result = view.onCardLongClick()
                             } else {
@@ -766,6 +813,7 @@ object HeatmapHook {
                 }
             }, localUnhooks)
         }
+        return hasLongListener
     }
 
     private fun trackAdapter(adapter: Any?) {
