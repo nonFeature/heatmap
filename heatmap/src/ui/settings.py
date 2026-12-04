@@ -9,8 +9,8 @@ from ..utils.dex_utils import CARD_ORDERS, PALETTES, VIEW_MODES, WAKA_DISPLAY_MO
 class Keys:
     bound_login = "bound_login"
     tos_accepted = "tos_accepted"
-    gh_view = "gh_view"
-    waka_view = "waka_view"
+    gh_view = "gh_view_v2"
+    waka_view = "waka_view_v2"
     card_order = "card_order"
     waka_display = "waka_display"
     prefs_customized = "prefs_customized"
@@ -134,7 +134,7 @@ def get_appearance_settings(plugin: Any) -> list[Any]:
             Selector(
                 key=Keys.gh_view,
                 text=t("gh_view_label"),
-                default=0,
+                default=1,
                 items=[t(f"view_{mode}") for mode in VIEW_MODES],
                 on_change=plugin.gh_view_changed,
                 link_alias=Keys.gh_view,
@@ -145,12 +145,14 @@ def get_appearance_settings(plugin: Any) -> list[Any]:
             Selector(
                 key=Keys.waka_view,
                 text=t("waka_view_label"),
-                default=0,
+                default=1,
                 items=[t(f"view_{mode}") for mode in VIEW_MODES],
                 on_change=plugin.waka_view_changed,
                 link_alias=Keys.waka_view,
             )
         )
+    if rows:
+        rows.append(Divider())
     modes = palette_modes(plugin)
     palette_items = [t(f"palette_{mode}") for mode in modes]
     if bound:
@@ -175,6 +177,8 @@ def get_appearance_settings(plugin: Any) -> list[Any]:
                 link_alias=Keys.wk_palette,
             )
         )
+    if rows and waka_bound:
+        rows.append(Divider())
     if bound and waka_bound:
         rows.append(
             Selector(

@@ -5,8 +5,9 @@ from hook_utils import find_class
 
 from ..utils.log_utils import log_event, log_once
 
-VIEW_AUTO = "auto"
-VIEW_MODES = ("auto", "compact", "large", "full")
+VIEW_DEFAULT = "full"
+VIEW_MODES = ("compact", "full", "large")
+VIEW_DEFAULT_INDEX = 1
 
 CARD_ORDERS = ("github_first", "wakatime_first")
 WAKA_DISPLAY_MODES = ("both", "heatmap", "stats")
@@ -261,7 +262,7 @@ class NativeBridge:
         palette: str,
         caption: str = "",
         start: str = "",
-        view: str = VIEW_AUTO,
+        view: str = VIEW_DEFAULT,
     ) -> None:
         if not self.is_loaded():
             self._log_once("set-skip", "set_heatmap skipped: not loaded")
@@ -314,7 +315,7 @@ class NativeBridge:
         levels: str = "",
         start: str = "",
         palette: str = "",
-        view: str = VIEW_AUTO,
+        view: str = VIEW_DEFAULT,
         waka_id: str = "",
     ) -> None:
         if not self.is_loaded():
@@ -362,8 +363,8 @@ class NativeBridge:
         dialog_id: int,
         card_order: str,
         waka_display: str,
-        gh_view: str = VIEW_AUTO,
-        wk_view: str = VIEW_AUTO,
+        gh_view: str = VIEW_DEFAULT,
+        wk_view: str = VIEW_DEFAULT,
         gh_palette: str = "theme",
         wk_palette: str = "theme",
     ) -> None:

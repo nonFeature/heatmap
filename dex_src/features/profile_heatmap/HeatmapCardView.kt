@@ -120,7 +120,7 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
     private var snapLayoutOnNextMeasure = true
     private var layoutAnimationActive = false
     private var layoutAnchorRight = false
-    private var pendingRightAnchor = false
+    private var pendingRightAfterModeChange = false
     private var layoutAnimationStartHeight = 0f
     private var layoutAnimationEndHeight = 0f
     private var resizeTransitionRequested = false
@@ -227,7 +227,7 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
         pendingLayoutAnimation = null
         layoutAnimationActive = false
         layoutAnchorRight = false
-        pendingRightAnchor = false
+        pendingRightAfterModeChange = false
         pendingScrollRestore = if (hostChanged || initialContent) HeatmapHook.restoredScrollPosition(newHost, kind) else null
         scroll.onPositionChanged = { position ->
             if (!suppressScrollSave) {
@@ -243,6 +243,7 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
 
     protected fun updateHeightAnimationState(modeChanged: Boolean): Boolean {
         val content = hasContent()
+        if (hadContent && content && modeChanged) resetScrollForViewModeChange()
         val animatedSwitch = !snapLayoutOnNextMeasure && hadContent && content && modeChanged
         snapNext = !animatedSwitch
         resizeTransitionRequested = resizeTransitionRequested || animatedSwitch
@@ -256,21 +257,23 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
         resizeTransitionRequested = hadContent
     }
 
+    protected fun resetScrollForViewModeChange() {
+        pendingScrollEnd = false
+        pendingScrollRestore = null
+        pendingRightAfterModeChange = true
+        scroll.cancelPendingScroll()
+        suppressScrollSave = true
+        scroll.stopForLayoutAnimation()
+        scroll.scrollToRightEdge()
+        suppressScrollSave = false
+    }
+
     private fun measureContentHeightFor(metrics: LayoutMetrics): Int {
-        val oldMode = layout
-        val oldCell = layoutCell
-        val oldGap = layoutGap
-        val oldMonth = layoutMonth
-        val oldLabels = layoutLabels
-        val oldGutter = layoutGutter
+        val oldMetrics = LayoutMetrics(layout, layoutCell, layoutGap, layoutMonth, layoutLabels, layoutGutter)
+        val oldAlpha = layoutLabelAlpha
         applyLayoutMetrics(metrics)
         val result = measureContentHeight(width)
-        layout = oldMode
-        layoutCell = oldCell
-        layoutGap = oldGap
-        layoutMonth = oldMonth
-        layoutLabels = oldLabels
-        layoutGutter = oldGutter
+        applyLayoutMetrics(oldMetrics, oldAlpha, oldAlpha > 0f)
         return result
     }
 
@@ -367,7 +370,7 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
         pendingLayoutAnimation = null
         layoutAnimationActive = false
         layoutAnchorRight = false
-        pendingRightAnchor = false
+        pendingRightAfterModeChange = false
         pendingScrollRestore = null
         scroll.cancelPendingScroll()
         scroll.onPositionChanged = null
@@ -377,6 +380,7 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
     fun setViewMode(view: String) {
         val normalized = normalizeViewMode(view)
         if (this.cardViewMode == normalized) return
+        if (hadContent) resetScrollForViewModeChange()
         this.cardViewMode = normalized
         snapNext = !hadContent
         requestLayout()
@@ -469,16 +473,16 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
         }
     }
 
-    private fun applyLayoutMetrics(metrics: LayoutMetrics) {
+    private fun applyLayoutMetrics(metrics: LayoutMetrics, labelAlpha: Float = if (metrics.labels) 1f else 0f, showTransitionLabels: Boolean = false) {
         layout = metrics.mode
         layoutCell = metrics.cell
         layoutGap = metrics.gap
         layoutMonth = metrics.month
         layoutLabels = metrics.labels
         layoutGutter = metrics.gutter
-        layoutLabelAlpha = if (metrics.labels) 1f else 0f
+        layoutLabelAlpha = labelAlpha
         strip.setLabelAlpha(layoutLabelAlpha)
-        strip.setMetrics(metrics.cell, metrics.gap, metrics.month, metrics.month > 0f)
+        strip.setMetrics(metrics.cell, metrics.gap, metrics.month, metrics.month > 0f || showTransitionLabels)
     }
 
     private fun animateLayoutTo(target: LayoutMetrics) {
@@ -504,7 +508,10 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
         value.interpolator = DecelerateInterpolator()
         value.addUpdateListener { anim ->
             val amount = anim.animatedValue as Float
-            val labels = if (from.labels == target.labels) from.labels else amount >= 0.5f
+            val fromAlpha = if (from.labels) 1f else 0f
+            val targetAlpha = if (target.labels) 1f else 0f
+            val labels = from.labels || target.labels
+            val alpha = lerpMetric(fromAlpha, targetAlpha, amount)
             applyLayoutMetrics(
                 LayoutMetrics(
                     if (amount < 0.5f) from.mode else target.mode,
@@ -514,8 +521,9 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
                     labels,
                     lerpMetric(from.gutter, target.gutter, amount),
                 ),
+                labelAlpha = alpha,
+                showTransitionLabels = labels && alpha > 0f,
             )
-            layoutLabelAlpha = if (from.labels == target.labels) 1f else if (amount < 0.5f) 1f - amount * 2f else amount * 2f - 1f
             strip.setLabelAlpha(layoutLabelAlpha)
             curHeight = layoutAnimationStartHeight + (layoutAnimationEndHeight - layoutAnimationStartHeight) * amount
             targetHeight = layoutAnimationEndHeight.roundToInt()
@@ -530,7 +538,7 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
         value.addListener(object : AnimatorListenerAdapter() {
             override fun onAnimationEnd(animation: Animator) {
                 applyLayoutMetrics(target)
-                if (anchorRight) pendingRightAnchor = true
+                if (anchorRight) pendingRightAfterModeChange = true
                 layoutAnchorRight = false
                 layoutAnimationActive = false
                 resizeTransitionRequested = false
@@ -581,15 +589,20 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
         val contentLeft = (padX + layoutGutter).toInt()
         val contentTop = (padTop + headerHeight + headerGap).toInt()
         val viewport = (width - contentLeft - padX.toInt()).coerceAtLeast(1)
+        val anchoring = (layoutAnimationActive && layoutAnchorRight) || pendingRightAfterModeChange
+        if (anchoring) suppressScrollSave = true
         scroll.layout(contentLeft, contentTop, contentLeft + viewport, contentTop + scroll.measuredHeight)
+        if (anchoring) suppressScrollSave = false
 
         val maxScroll = (strip.measuredWidth - viewport).coerceAtLeast(0)
         val restored = pendingScrollRestore
-        if ((layoutAnimationActive && layoutAnchorRight) || pendingRightAnchor) {
-            pendingRightAnchor = false
+        if ((layoutAnimationActive && layoutAnchorRight) || pendingRightAfterModeChange) {
+            val saveFinal = pendingRightAfterModeChange && !layoutAnimationActive
+            pendingRightAfterModeChange = false
             suppressScrollSave = true
             scroll.scrollTo(maxScroll, 0)
             suppressScrollSave = false
+            if (saveFinal) HeatmapHook.rememberScrollPosition(scrollHost, scrollKind, maxScroll)
         } else if (restored != null) {
             pendingScrollRestore = null
             suppressScrollSave = true
@@ -732,10 +745,11 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
 
     /** Mon/Wed/Fri on the left, pinned and flush-aligned with the handle: only the year itself scrolls. Hidden in compact mode. */
     private fun drawWeekdayLabels(canvas: Canvas) {
-        if (!layoutLabels) return
+        if (layoutLabelAlpha <= 0f) return
         val bodyTop = padTop + headerHeight + headerGap + layoutMonth
         labelPaint.textSize = labelSize
         labelPaint.color = secondaryOrGray()
+        labelPaint.alpha = (Color.alpha(labelPaint.color) * layoutLabelAlpha).roundToInt().coerceIn(0, 255)
         labelPaint.textAlign = Paint.Align.LEFT
         for (row in intArrayOf(1, 3, 5)) {
             val name = if (row + 1 < weekdayNames.size) weekdayNames[row + 1] else ""
@@ -1239,6 +1253,7 @@ class HeatmapStripView(
     private val density = context.resources.displayMetrics.density
     private val cellPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect = RectF()
+    private val labelDisplayHeight = dp(17f)
     private val monthsView = MonthStripView(context, labelSize, density)
     private val columnPool = ArrayList<ColumnView>(54)
 
@@ -1332,7 +1347,7 @@ class HeatmapStripView(
         if (showMonths) {
             monthsView.measure(
                 MeasureSpec.makeMeasureSpec(totalW, MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(ceil(monthHeight.toDouble()).toInt().coerceAtLeast(1), MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(ceil(maxOf(monthHeight, labelDisplayHeight).toDouble()).toInt().coerceAtLeast(1), MeasureSpec.EXACTLY),
             )
         }
         val colW = ceil(cell.toDouble()).toInt().coerceAtLeast(1)
@@ -1348,7 +1363,7 @@ class HeatmapStripView(
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         val gridTop = if (showMonths) ceil(monthHeight.toDouble()).toInt() else 0
         if (showMonths) {
-            monthsView.layout(0, 0, measuredWidth, gridTop)
+            monthsView.layout(0, 0, measuredWidth, monthsView.measuredHeight)
         }
         val step = cell + gap
         val colW = ceil(cell.toDouble()).toInt().coerceAtLeast(1)
@@ -1494,18 +1509,21 @@ class HeatmapStripView(
         private val monthFormat = SimpleDateFormat("MMM", Locale.getDefault())
         private val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
 
-        private var start: Date? = null
+        private class MonthBoundary(val column: Int, val text: String, val width: Float)
+
+        private var monthBoundaries: List<MonthBoundary> = emptyList()
         private var labelColor: Int = Color.GRAY
         private var labelAlpha: Float = 1f
         private var labels: List<MonthLabel> = emptyList()
 
         fun bind(startIso: String, cols: Int, cell: Float, gap: Float, show: Boolean, color: Int) {
             labelColor = color
-            start = try {
+            val start = try {
                 if (startIso.isNotEmpty()) dateFormat.parse(startIso) else null
             } catch (_: Exception) {
                 null
             }
+            cacheMonthBoundaries(start, cols)
             rebuild(cols, cell, gap, show)
         }
 
@@ -1522,39 +1540,49 @@ class HeatmapStripView(
             invalidate()
         }
 
+        private fun cacheMonthBoundaries(start: Date?, cols: Int) {
+            if (start == null || cols <= 0) {
+                monthBoundaries = emptyList()
+                return
+            }
+            val calendar = Calendar.getInstance()
+            calendar.time = start
+            calendar.set(Calendar.HOUR_OF_DAY, 12)
+            calendar.set(Calendar.MINUTE, 0)
+            calendar.set(Calendar.SECOND, 0)
+            calendar.set(Calendar.MILLISECOND, 0)
+            val boundaries = ArrayList<MonthBoundary>(14)
+            var lastMonth = -1
+            for (col in 0 until cols) {
+                val month = calendar.get(Calendar.MONTH)
+                if (month != lastMonth) {
+                    val label = monthFormat.format(calendar.time)
+                    boundaries.add(MonthBoundary(col, label, monthPaint.measureText(label)))
+                    lastMonth = month
+                }
+                calendar.add(Calendar.DAY_OF_YEAR, 7)
+            }
+            monthBoundaries = boundaries
+        }
+
         fun rebuild(cols: Int, cell: Float, gap: Float, show: Boolean) {
-            val date = start
-            if (!show || cols <= 0 || cell <= 0f || date == null) {
+            if (!show || cols <= 0 || cell <= 0f || monthBoundaries.isEmpty()) {
                 labels = emptyList()
                 invalidate()
                 return
             }
             val totalW = cols * cell + (cols - 1) * gap
             val step = cell + gap
-            val calendar = Calendar.getInstance()
-            calendar.time = date
-            calendar.set(Calendar.HOUR_OF_DAY, 12)
-            calendar.set(Calendar.MINUTE, 0)
-            calendar.set(Calendar.SECOND, 0)
-            calendar.set(Calendar.MILLISECOND, 0)
-
-            val out = ArrayList<MonthLabel>(14)
-            var lastMonth = -1
+            val out = ArrayList<MonthLabel>(monthBoundaries.size)
             var lastLabelRight = -Float.MAX_VALUE
             val minGap = 4f * density
-            for (col in 0 until cols) {
-                val month = calendar.get(Calendar.MONTH)
-                if (month != lastMonth) {
-                    val label = monthFormat.format(calendar.time)
-                    val x = col * step
-                    val w = monthPaint.measureText(label)
-                    if (x >= lastLabelRight + minGap && x + w <= totalW) {
-                        out.add(MonthLabel(label, x))
-                        lastLabelRight = x + w
-                    }
-                    lastMonth = month
+            for (boundary in monthBoundaries) {
+                if (boundary.column >= cols) break
+                val x = boundary.column * step
+                if (x >= lastLabelRight + minGap && x + boundary.width <= totalW) {
+                    out.add(MonthLabel(boundary.text, x))
+                    lastLabelRight = x + boundary.width
                 }
-                calendar.add(Calendar.DAY_OF_YEAR, 7)
             }
             labels = out
             invalidate()
@@ -1564,7 +1592,7 @@ class HeatmapStripView(
             if (labels.isEmpty() || height <= 0 || labelAlpha <= 0f) return
             val y = height - 3f * density
             monthPaint.color = labelColor
-            monthPaint.alpha = (labelAlpha * 255f).roundToInt().coerceIn(0, 255)
+            monthPaint.alpha = (Color.alpha(labelColor) * labelAlpha).roundToInt().coerceIn(0, 255)
             for (i in labels.indices) {
                 val item = labels[i]
                 canvas.drawText(item.text, item.x, y, monthPaint)

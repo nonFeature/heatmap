@@ -127,7 +127,7 @@ class WakatimeRowView(context: Context) : HeatmapCardView(context) {
         val showGrid = shouldShowGrid()
         scroll.visibility = if (showGrid) VISIBLE else GONE
         if (showGrid) {
-            pendingScrollEnd = false
+            resetScrollForViewModeChange()
             strip.bind(levels ?: "", cols, palette, start, secondaryOrGray())
             requestLayout()
         }

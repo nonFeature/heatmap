@@ -19,7 +19,8 @@ from .ui.tos import show_tos
 from .utils.dex_utils import (
     CARD_ORDERS,
     PALETTES,
-    VIEW_AUTO,
+    VIEW_DEFAULT,
+    VIEW_DEFAULT_INDEX,
     VIEW_MODES,
     WAKA_DISPLAY_MODES,
     describe_res_layout,
@@ -100,10 +101,10 @@ def parse_prefs(spec: str) -> dict[str, Any]:
             out["card_order"] = v
         elif k == "waka" and v in WAKA_DISPLAY_MODES:
             out["waka_display"] = v
-        elif k == "gh_view" and v in VIEW_MODES:
-            out["gh_view"] = v
-        elif k == "wk_view" and v in VIEW_MODES:
-            out["waka_view"] = v
+        elif k == "gh_view" and (v in VIEW_MODES or v == "auto"):
+            out["gh_view"] = VIEW_DEFAULT if v == "auto" else v
+        elif k == "wk_view" and (v in VIEW_MODES or v == "auto"):
+            out["waka_view"] = VIEW_DEFAULT if v == "auto" else v
         elif k == "gh_palette" and v in PALETTES:
             out["gh_palette"] = v
         elif k == "wk_palette" and v in PALETTES:
@@ -117,8 +118,8 @@ class HeatmapConfig:
     def __init__(self) -> None:
         self.bot: str = INLINE_BOT
         self.tos_accepted: bool = False
-        self.gh_view: str = VIEW_AUTO
-        self.waka_view: str = VIEW_AUTO
+        self.gh_view: str = VIEW_DEFAULT
+        self.waka_view: str = VIEW_DEFAULT
         self.card_order: str = CARD_ORDERS[0]
         self.waka_display: str = WAKA_DISPLAY_MODES[0]
         self.gh_palette: str = PALETTES[0]
@@ -159,16 +160,33 @@ class GitHubHeatmapPlugin(BasePlugin):
         self._alive = False
         self._activated = False
 
+    def _migrate_view_modes(self) -> None:
+        # Separate keys make migration safe to retry if one write fails.
+        for key, old_key in ((Keys.gh_view, "gh_view"), (Keys.waka_view, "waka_view")):
+            if self.get_setting(key, None) is not None:
+                continue
+            old_value = self.get_setting(old_key, None)
+            if old_value is None:
+                continue
+            try:
+                old = int(old_value)
+            except (TypeError, ValueError):
+                old = 0
+            index = {0: VIEW_DEFAULT_INDEX, 1: 0, 2: 2, 3: 1}.get(old, VIEW_DEFAULT_INDEX)
+            self.set_setting(key, index, reload_settings=False)
+
     def _mode_from_setting(self, key: str, modes: tuple[str, ...]) -> str:
+        default = VIEW_DEFAULT_INDEX if modes is VIEW_MODES else 0
         try:
-            index = int(self.get_setting(key, 0) or 0)
+            index = int(self.get_setting(key, default))
         except (TypeError, ValueError):
-            index = 0
+            index = default
         if not 0 <= index < len(modes):
-            index = 0
+            index = default
         return modes[index]
 
     def refresh_config(self) -> None:
+        self._migrate_view_modes()
         self.config.bot = INLINE_BOT
         self.config.tos_accepted = bool(self.get_setting(Keys.tos_accepted, False))
         self.config.gh_view = self._mode_from_setting(Keys.gh_view, VIEW_MODES)
@@ -269,7 +287,11 @@ class GitHubHeatmapPlugin(BasePlugin):
             except Exception:
                 pass
             opts.setLongPressSelectionEnabled(False)
-            for icon_name, label, callback, checked in items:
+            for item in items:
+                if item is None:
+                    opts.addGap()
+                    continue
+                icon_name, label, callback, checked = item
                 runnable = self._make_runnable(callback)
                 if runnable is None:
                     return False
@@ -304,29 +326,37 @@ class GitHubHeatmapPlugin(BasePlugin):
                 bound = bool(str(self.get_setting(Keys.bound_login, "") or "").strip())
                 waka_bound = bool(str(self.get_setting(Keys.waka_bound, "") or "").strip())
                 waka_heatmap_on = self._mode_from_setting(Keys.waka_display, WAKA_DISPLAY_MODES) != "stats"
-                menu: list[tuple[str, str, Any]] = []
+                menu: list[tuple[str, str, Any] | None] = []
                 if bound:
                     menu.append(("", t("edit_gh_view"), lambda: self._view_choice(Keys.gh_view)))
                 if waka_bound and waka_heatmap_on:
                     menu.append(("", t("edit_waka_view"), lambda: self._view_choice(Keys.waka_view)))
+                modes = palette_modes(self)
+                palette_opts = [(t(f"palette_{m}"), PALETTES.index(m)) for m in modes]
+                if menu and (bound or (waka_bound and waka_heatmap_on)):
+                    menu.append(None)
+                if bound:
+                    menu.append(("", t("edit_palette_gh"), lambda: self._choose_option(palette_opts, Keys.gh_palette)))
+                if waka_bound and waka_heatmap_on:
+                    menu.append(("", t("edit_palette_wk"), lambda: self._choose_option(palette_opts, Keys.wk_palette)))
+                if menu and waka_bound:
+                    menu.append(None)
                 if bound and waka_bound:
                     order_opts = [(t("order_github_first"), 0), (t("order_wakatime_first"), 1)]
                     menu.append(("", t("edit_order"), lambda: self._choose_option(order_opts, Keys.card_order)))
                 if waka_bound:
                     waka_opts = [(t(f"waka_display_{m}"), i) for i, m in enumerate(WAKA_DISPLAY_MODES)]
                     menu.append(("", t("edit_waka_display"), lambda: self._choose_option(waka_opts, Keys.waka_display)))
-                modes = palette_modes(self)
-                palette_opts = [(t(f"palette_{m}"), PALETTES.index(m)) for m in modes]
-                if bound:
-                    menu.append(("", t("edit_palette_gh"), lambda: self._choose_option(palette_opts, Keys.gh_palette)))
-                if waka_bound and waka_heatmap_on:
-                    menu.append(("", t("edit_palette_wk"), lambda: self._choose_option(palette_opts, Keys.wk_palette)))
                 if not bound:
+                    if menu:
+                        menu.append(None)
                     menu.append(("msg_link2", f"{t('link_action')} · GitHub", self.link_github))
+                if menu:
+                    menu.append(None)
                 if self.get_setting(Keys.prefs_customized, False):
                     menu.append(("", t("edit_reset"), self.reset_appearance))
                 menu.append(("msg_retry", t("refresh_action"), self.force_refresh))
-                self._show_options(anchor, [(icon, label, fn, None) for icon, label, fn in menu])
+                self._show_options(anchor, [None if item is None else (*item, None) for item in menu])
             except Exception as exc:
                 log_event(self, "edit", f"dialog failed {exc!r}")
 
@@ -384,13 +414,18 @@ class GitHubHeatmapPlugin(BasePlugin):
             try:
                 current = -1
                 try:
-                    raw = self.get_setting(key, 0)
+                    default = VIEW_DEFAULT_INDEX if key in (Keys.gh_view, Keys.waka_view) else 0
+                    raw = self.get_setting(key, default)
                     values = [value for _, value in options]
                     current = values.index(raw) if raw in values else -1
                 except Exception:
                     pass
                 anchor = dex_bridge.get_edit_anchor()
-                items = [("", label, lambda value=value: self._edit_apply(key, value), idx == current) for idx, (label, value) in enumerate(options)]
+                items: list[tuple[str, str, Any, bool | None] | None] = [
+                    ("msg_arrow_back", t("edit_back"), lambda: run_on_ui_thread(self._show_edit_dialog, delay=150), None),
+                    None,
+                ]
+                items.extend(("", label, lambda value=value: self._edit_apply(key, value), idx == current) for idx, (label, value) in enumerate(options))
                 self._show_options(anchor, items)
             except Exception as exc:
                 log_event(self, "edit", f"dialog failed {exc!r}")
@@ -433,8 +468,8 @@ class GitHubHeatmapPlugin(BasePlugin):
                     dialog_id,
                     parsed.get("card_order", CARD_ORDERS[0]),
                     parsed.get("waka_display", WAKA_DISPLAY_MODES[0]),
-                    parsed.get("gh_view", VIEW_AUTO),
-                    parsed.get("waka_view", VIEW_AUTO),
+                    parsed.get("gh_view", VIEW_DEFAULT),
+                    parsed.get("waka_view", VIEW_DEFAULT),
                     parsed.get("gh_palette", PALETTES[0]),
                     parsed.get("wk_palette", PALETTES[0]),
                 )
@@ -563,8 +598,8 @@ class GitHubHeatmapPlugin(BasePlugin):
             dialog_id,
             parsed.get("card_order", CARD_ORDERS[0]),
             parsed.get("waka_display", WAKA_DISPLAY_MODES[0]),
-            parsed.get("gh_view", VIEW_AUTO),
-            parsed.get("waka_view", VIEW_AUTO),
+            parsed.get("gh_view", VIEW_DEFAULT),
+            parsed.get("waka_view", VIEW_DEFAULT),
             parsed.get("gh_palette", PALETTES[0]),
             parsed.get("wk_palette", PALETTES[0]),
         )
@@ -662,7 +697,8 @@ class GitHubHeatmapPlugin(BasePlugin):
                 Keys.gh_palette,
                 Keys.wk_palette,
             ):
-                self.set_setting(key, 0, reload_settings=False)
+                default = VIEW_DEFAULT_INDEX if key in (Keys.gh_view, Keys.waka_view) else 0
+                self.set_setting(key, default, reload_settings=False)
             self.set_setting(Keys.prefs_customized, False, reload_settings=True)
         except Exception as exc:
             log_once(self, "appearance-reset", str(exc))
