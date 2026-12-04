@@ -1,0 +1,9 @@
+from typing import Any
+
+class UItem:
+    settingItem: Any
+    @staticmethod
+    def asCustom(view: Any) -> "UItem": ...
+    @staticmethod
+    def asShadow() -> "UItem": ...
+    def setTransparent(self, transparent: bool) -> None: ...

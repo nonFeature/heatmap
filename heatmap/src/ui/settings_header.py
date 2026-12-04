@@ -67,6 +67,8 @@ def _set_header_icon(image_view: Any, icon_spec: str) -> None:
 def _create_header(context: Any, name: str, icon_spec: str, description: str) -> Any:
     try:
         frame_layout = find_class("android.widget.FrameLayout")
+        if frame_layout is None:
+            return None
         container = frame_layout(context)
 
         theme = find_class("org.telegram.ui.ActionBar.Theme")
@@ -75,6 +77,8 @@ def _create_header(context: Any, name: str, icon_spec: str, description: str) ->
         gravity = find_class("android.view.Gravity")
 
         backup_image_view = find_class("org.telegram.ui.Components.BackupImageView")
+        if theme is None or android_utilities is None or layout_helper is None or gravity is None or backup_image_view is None:
+            return None
         image_view = backup_image_view(context)
         radius = android_utilities.dp(16)
         image_view.setRoundRadius(radius)
@@ -92,17 +96,20 @@ def _create_header(context: Any, name: str, icon_spec: str, description: str) ->
             pass
         try:
             gradient_drawable = find_class("android.graphics.drawable.GradientDrawable")
-            shape = gradient_drawable()
-            shape.setShape(gradient_drawable.RECTANGLE)
-            shape.setCornerRadius(float(radius))
-            image_view.setBackground(shape)
-            image_view.setClipToOutline(True)
+            if gradient_drawable is not None:
+                shape = gradient_drawable()
+                shape.setShape(gradient_drawable.RECTANGLE)
+                shape.setCornerRadius(float(radius))
+                image_view.setBackground(shape)
+                image_view.setClipToOutline(True)
         except Exception:
             pass
         container.addView(image_view, layout_helper.createFrame(108, 108, gravity.CENTER | gravity.TOP, 0, 20, 0, 0))
 
         text_view = find_class("android.widget.TextView")
         typed_value = find_class("android.util.TypedValue")
+        if text_view is None or typed_value is None:
+            return None
 
         title = text_view(context)
         title.setTextColor(theme.getColor(theme.key_windowBackgroundWhiteBlackText))

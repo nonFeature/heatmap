@@ -113,6 +113,7 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
     private var showLineDivider = false
     private var bottomDividerColor = 0
     private var paletteAnimator: ValueAnimator? = null
+    private var paletteTarget: IntArray? = null
     private var layoutAnimator: ValueAnimator? = null
     private var pendingLayoutAnimation: LayoutMetrics? = null
     private var snapLayoutOnNextMeasure = true
@@ -300,11 +301,12 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
 
         val resolved = resolveThemePalette(host, paletteSpec)
         val animatePalette = hadContent && isAttachedToWindow && palette.isNotEmpty() && !palette.contentEquals(resolved)
-        if (animatePalette) {
+        if (hadContent && isAttachedToWindow && paletteTarget?.contentEquals(resolved) == true) {
+            // Repeated refresh for the same target must not restart the transition.
+        } else if (animatePalette) {
             animatePaletteTo(resolved)
         } else {
-            paletteAnimator?.cancel()
-            paletteAnimator = null
+            cancelPaletteAnimation()
             palette = resolved
         }
         onThemePaintsUpdated()
@@ -319,8 +321,9 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
 
     /** Плавно перекрашивает клетки между старой и новой палитрой. */
     private fun animatePaletteTo(target: IntArray) {
-        paletteAnimator?.cancel()
+        cancelPaletteAnimation()
         val from = palette.copyOf()
+        paletteTarget = target.copyOf()
         val value = ValueAnimator.ofFloat(0f, 1f)
         value.duration = 220L
         value.interpolator = DecelerateInterpolator()
@@ -331,9 +334,11 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
         }
         value.addListener(object : AnimatorListenerAdapter() {
             override fun onAnimationEnd(animation: Animator) {
+                if (paletteAnimator !== value) return
                 palette = target.copyOf()
                 strip.setPaletteAndLabelColor(palette, secondaryOrGray())
-                if (paletteAnimator === value) paletteAnimator = null
+                paletteAnimator = null
+                paletteTarget = null
                 invalidate()
             }
         })
@@ -341,10 +346,17 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
         value.start()
     }
 
+    private fun cancelPaletteAnimation() {
+        val previous = paletteAnimator
+        paletteAnimator = null
+        paletteTarget = null
+        previous?.removeAllListeners()
+        previous?.cancel()
+    }
+
     open fun releaseResources() {
         cancelAnimator()
-        paletteAnimator?.cancel()
-        paletteAnimator = null
+        cancelPaletteAnimation()
         layoutAnimator?.cancel()
         layoutAnimator = null
         pendingLayoutAnimation = null
@@ -627,6 +639,8 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         cancelAnimator()
+        cancelPaletteAnimation()
+        pendingColorRefresh = true
         scroll.cancelPendingScroll()
     }
 
