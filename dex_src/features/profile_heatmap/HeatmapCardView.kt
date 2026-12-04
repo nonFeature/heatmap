@@ -16,6 +16,7 @@ import android.graphics.Typeface
 import android.os.SystemClock
 import android.text.TextPaint
 import android.text.TextUtils
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -118,6 +119,8 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
     private var pendingLayoutAnimation: LayoutMetrics? = null
     private var snapLayoutOnNextMeasure = true
     private var layoutAnimationActive = false
+    private var layoutAnchorRight = false
+    private var pendingRightAnchor = false
     private var layoutAnimationStartHeight = 0f
     private var layoutAnimationEndHeight = 0f
     private var resizeTransitionRequested = false
@@ -223,6 +226,8 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
         layoutAnimator = null
         pendingLayoutAnimation = null
         layoutAnimationActive = false
+        layoutAnchorRight = false
+        pendingRightAnchor = false
         pendingScrollRestore = if (hostChanged || initialContent) HeatmapHook.restoredScrollPosition(newHost, kind) else null
         scroll.onPositionChanged = { position ->
             if (!suppressScrollSave) {
@@ -361,6 +366,8 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
         layoutAnimator = null
         pendingLayoutAnimation = null
         layoutAnimationActive = false
+        layoutAnchorRight = false
+        pendingRightAnchor = false
         pendingScrollRestore = null
         scroll.cancelPendingScroll()
         scroll.onPositionChanged = null
@@ -478,6 +485,17 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
         if (layoutAnimator != null) return
         pendingLayoutAnimation = null
         val from = LayoutMetrics(layout, layoutCell, layoutGap, layoutMonth, layoutLabels, layoutGutter)
+        val anchorRight = gridVisible() && from != target
+        layoutAnchorRight = anchorRight
+        if (anchorRight) {
+            pendingScrollEnd = false
+            pendingScrollRestore = null
+            scroll.cancelPendingScroll()
+            suppressScrollSave = true
+            scroll.stopForLayoutAnimation()
+            scroll.scrollToRightEdge()
+            suppressScrollSave = false
+        }
         layoutAnimationStartHeight = curHeight
         layoutAnimationEndHeight = measureContentHeightFor(target).toFloat()
         layoutAnimationActive = true
@@ -501,12 +519,19 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
             strip.setLabelAlpha(layoutLabelAlpha)
             curHeight = layoutAnimationStartHeight + (layoutAnimationEndHeight - layoutAnimationStartHeight) * amount
             targetHeight = layoutAnimationEndHeight.roundToInt()
+            if (anchorRight) {
+                suppressScrollSave = true
+                scroll.scrollToRightEdge()
+                suppressScrollSave = false
+            }
             requestLayout()
             invalidate()
         }
         value.addListener(object : AnimatorListenerAdapter() {
             override fun onAnimationEnd(animation: Animator) {
                 applyLayoutMetrics(target)
+                if (anchorRight) pendingRightAnchor = true
+                layoutAnchorRight = false
                 layoutAnimationActive = false
                 resizeTransitionRequested = false
                 snapLayoutOnNextMeasure = false
@@ -560,7 +585,12 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
 
         val maxScroll = (strip.measuredWidth - viewport).coerceAtLeast(0)
         val restored = pendingScrollRestore
-        if (restored != null) {
+        if ((layoutAnimationActive && layoutAnchorRight) || pendingRightAnchor) {
+            pendingRightAnchor = false
+            suppressScrollSave = true
+            scroll.scrollTo(maxScroll, 0)
+            suppressScrollSave = false
+        } else if (restored != null) {
             pendingScrollRestore = null
             suppressScrollSave = true
             scroll.scrollTo(restored.coerceIn(0, maxScroll), 0)
@@ -997,7 +1027,7 @@ class HeatmapScrollContainer(
         isClickable = false
         isLongClickable = false
         overScrollMode = OVER_SCROLL_NEVER
-        addView(strip)
+        addView(strip, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.RIGHT))
     }
 
     fun canScroll(): Boolean {
@@ -1018,6 +1048,22 @@ class HeatmapScrollContainer(
         } finally {
             cancel.recycle()
         }
+    }
+
+    fun scrollToRightEdge() {
+        scrollTo((strip.right - width + paddingRight).coerceAtLeast(0), 0)
+    }
+
+    fun stopForLayoutAnimation() {
+        val now = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 0f, 0f, 0)
+        try {
+            super.onTouchEvent(down)
+        } finally {
+            down.recycle()
+        }
+        cancelTouch()
+        flinging = false
     }
 
     override fun fling(velocityX: Int) {
