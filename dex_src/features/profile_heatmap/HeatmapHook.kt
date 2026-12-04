@@ -1543,10 +1543,11 @@ object HeatmapHook {
             val value = field(outer, name)
             if (value in 0 until rowCount && value > lastCard) lastCard = value
         }
-        if (lastCard >= 0) return (lastCard + 1).coerceAtMost(rowCount)
-
+        // Foreign plugins may insert rows before infoStartRow and shift that marker.
+        // Append after those rows: their private positions cannot be shifted by us.
         val infoStart = field(outer, "infoStartRow")
-        if (infoStart in 1..rowCount) return infoStart
+        if (infoStart in 1..rowCount) return maxOf(lastCard + 1, infoStart).coerceAtMost(rowCount)
+        if (lastCard >= 0) return (lastCard + 1).coerceAtMost(rowCount)
         return 1
     }
 
