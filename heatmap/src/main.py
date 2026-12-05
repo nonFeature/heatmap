@@ -1038,48 +1038,14 @@ class GitHubHeatmapPlugin(BasePlugin):
         except Exception as exc:
             log_event(self, "waka-bound", f"set failed {exc!r}")
 
-    def prompt_wakatime(self, *_args: Any, **_kwargs: Any) -> None:
-
-        def go() -> None:
-            fragment = get_last_fragment()
-            activity = fragment.getParentActivity() if fragment is not None else None
-            if activity is None:
-                return
-            try:
-                edit_class = find_class("android.widget.EditText")
-                if edit_class is None:
-                    return
-                edit = edit_class(activity)
-                edit.setHint(t("waka_token_hint"))
-                edit.setSingleLine(True)
-                edit.setInputType(0x00080001)
-                builder = AlertDialogBuilder(activity)
-                builder.set_title(t("waka_link_title"))
-                builder.set_message(t("waka_key_alert"))
-                builder.set_view(edit)
-
-                def link(dialog: Any, _which: int = 0) -> None:
-                    text = edit.getText()
-                    key = str(text.toString() if text is not None else "").strip()
-                    if not key:
-                        self._toast(t("waka_err_key"), error=True)
-                        return
-                    dialog.dismiss()
-                    self.link_wakatime(key)
-
-                def open_page(dialog: Any, _which: int = 0) -> None:
-                    dialog.dismiss()
-                    self._open_url("https://wakatime.com/oauth")
-
-                builder.set_positive_button(t("link_action"), link)
-                builder.set_neutral_button(t("link_open"), open_page)
-                builder.set_negative_button(t("cancel"), lambda dialog, _which=0: dialog.dismiss())
-                builder.show()
-            except Exception as exc:
-                log_event(self, "waka-prompt", f"failed {exc!r}")
-                self._toast(t("waka_err_generic"), error=True)
-
-        run_on_ui_thread(go)
+    def waka_token_changed(self, value: Any = None, *_args: Any, **_kwargs: Any) -> None:
+        token = str(value or "").strip()
+        try:
+            self.set_setting(Keys.waka_oauth_token, "", reload_settings=True)
+        except Exception as exc:
+            log_event(self, "waka-link", f"token cleanup failed {exc!r}")
+        if token:
+            self.link_wakatime(token)
 
     def link_wakatime(self, value: Any = None, *_args: Any, **_kwargs: Any) -> None:
         try:

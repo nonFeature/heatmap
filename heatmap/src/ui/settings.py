@@ -1,6 +1,6 @@
 from typing import Any
 
-from ui.settings import Divider, Header, Selector, Text
+from ui.settings import Divider, Header, Input, Selector, Text
 
 from ..methods import t
 from ..utils.dex_utils import CARD_ORDERS, PALETTES, VIEW_MODES, WAKA_DISPLAY_MODES
@@ -15,6 +15,7 @@ class Keys:
     waka_display = "waka_display"
     prefs_customized = "prefs_customized"
     waka_bound = "waka_bound"
+    waka_oauth_token = "waka_oauth_token"
     gh_palette = "gh_palette"
     wk_palette = "wk_palette"
 
@@ -82,20 +83,23 @@ def get_bindings_settings(plugin: Any) -> list[Any]:
         )
     )
     waka_hints: list[str] = []
+    waka_link_row: Any = None
     if not waka_bound:
+        waka_link_row = Input(
+            key=Keys.waka_oauth_token,
+            text=t("waka_token_hint"),
+            default="",
+            icon="msg_key",
+            on_change=plugin.waka_token_changed,
+            link_alias=Keys.waka_oauth_token,
+        )
         waka_hints = [t("waka_key_hint"), t("waka_public_hint")]
     elif not waka_ok:
         waka_hints = [t("waka_public_hint")]
     rows.extend(
         _service_section(
             title=t("section_wakatime"),
-            link_row=Text(
-                text=t("link_action"),
-                icon="msg_link2",
-                link_alias=Keys.link_wakatime,
-                accent=True,
-                on_click=plugin.prompt_wakatime,
-            ),
+            link_row=waka_link_row,
             bound_display=waka_display,
             is_bound=bool(waka_bound),
             on_unlink=getattr(plugin, "unlink_wakatime", None),
