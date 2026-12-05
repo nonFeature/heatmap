@@ -17,10 +17,16 @@ ENTRY_CLASS = "non.feature.ghheatmap.core.HeatmapBridge"
 DEX_ASSET_CANDIDATES = ("dex/gh_heatmap.dex", "gh_heatmap.dex")
 
 
+def _module_dir() -> str:
+    module_file = globals().get("__file__")
+    if not module_file:
+        return os.getcwd()
+    return os.path.dirname(os.path.abspath(str(module_file)))
+
+
 def res_path(rel: str) -> str | None:
     try:
-        here = os.path.dirname(os.path.abspath(__file__))
-        base = os.path.normpath(os.path.join(here, "..", ".."))
+        base = os.path.normpath(os.path.join(_module_dir(), "..", ".."))
         candidate = os.path.join(base, "res", *rel.split("/"))
         return candidate if os.path.exists(candidate) else None
     except Exception:
@@ -57,17 +63,11 @@ def load_svg_bitmap(rel: str, width: int = 96, height: int = 96) -> Any:
 
 def describe_res_layout() -> str:
     try:
-        here = os.path.dirname(os.path.abspath(__file__))
-        base = os.path.normpath(os.path.join(here, "..", ".."))
-        parts = [f"__file__={__file__}"]
-        for cand in (os.path.join(base, "res"), os.path.join(base, "res", "svg")):
-            try:
-                parts.append(f"{cand}=[{','.join(sorted(os.listdir(cand)))[:200]}]")
-            except Exception as exc:
-                parts.append(f"{cand} ERR {type(exc).__name__}")
-        return " ".join(parts)
+        from elyx import assets as _assets
+
+        return f"elyx.assets={type(_assets).__name__}"
     except Exception as exc:
-        return f"diag {exc!r}"
+        return f"elyx.assets unavailable ({type(exc).__name__})"
 
 
 SIG_LOAD = ("java.lang.ClassLoader",)
@@ -160,8 +160,7 @@ class NativeBridge:
                     return data
 
         try:
-            here = os.path.dirname(os.path.abspath(__file__))
-            base = os.path.normpath(os.path.join(here, "..", ".."))
+            base = os.path.normpath(os.path.join(_module_dir(), "..", ".."))
             for rel in ("res/dex/gh_heatmap.dex", "res/gh_heatmap.dex"):
                 cand = os.path.join(base, rel)
                 if os.path.exists(cand) and os.path.getsize(cand) > 112:

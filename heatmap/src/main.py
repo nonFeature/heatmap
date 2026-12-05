@@ -269,45 +269,120 @@ class GitHubHeatmapPlugin(BasePlugin):
         except Exception:
             return 0
 
-    def _show_options(self, anchor: Any, items: list) -> bool:
-        if anchor is None:
-            return False
-        try:
-            fragment = get_last_fragment()
-            options_cls = find_class("org.telegram.ui.Components.ItemOptions")
-            if fragment is None or options_cls is None:
-                return False
-            opts = options_cls.makeOptions(fragment, anchor)
-            if opts is None:
-                return False
+    def _configure_options(self, opts: Any, anchor: Any = None) -> None:
+        if anchor is not None:
             try:
-                list_view = get_private_field(fragment, "listView")
+                fragment = get_last_fragment()
+                list_view = get_private_field(fragment, "listView") if fragment is not None else None
                 if list_view is not None:
                     opts.setScrimViewBackground(list_view.getClipBackground(anchor))
             except Exception:
                 pass
+        try:
             opts.setLongPressSelectionEnabled(False)
-            for item in items:
-                if item is None:
-                    opts.addGap()
-                    continue
-                icon_name, label, callback, checked = item
-                runnable = self._make_runnable(callback)
-                if runnable is None:
-                    return False
-                if checked is not None:
-                    opts.addChecked(checked, label, runnable)
-                    continue
-                icon = self._drawable_id(icon_name)
-                if icon:
-                    opts.add(icon, label, runnable)
-                else:
-                    opts.add(label, runnable)
+        except Exception:
+            pass
+        popup_shift = 48.0
+        try:
+            utilities = find_class("org.telegram.messenger.AndroidUtilities")
+            dp = getattr(utilities, "dp", None) or getattr(utilities, "m1177dp", None)
+            if dp is not None:
+                popup_shift = float(dp(48.0))
+        except Exception:
+            pass
+        for method_name, args in (
+            ("setDrawScrim", (False,)),
+            ("setGravity", (3,)),
+            ("forceBottom", (True,)),
+            ("translate", (0.0, -popup_shift)),
+        ):
+            try:
+                getattr(opts, method_name)(*args)
+            except Exception:
+                pass
+
+    def _create_options(self, anchor: Any) -> Any:
+        if anchor is None:
+            return None
+        fragment = get_last_fragment()
+        options_cls = find_class("org.telegram.ui.Components.ItemOptions")
+        if fragment is None or options_cls is None:
+            return None
+        try:
+            # The four-argument overload is unambiguous to Chaquopy.  The
+            # three-argument overload competes with the ViewGroup overload on
+            # some client builds and can silently create a non-swipeback root.
+            opts = options_cls.makeOptions(fragment, anchor, True, False)
+        except Exception:
+            opts = options_cls.makeOptions(fragment, anchor, True)
+        if opts is not None:
+            self._configure_options(opts, anchor)
+        return opts
+
+    def _add_options_items(self, opts: Any, items: list) -> bool:
+        for item in items:
+            if item is None:
+                opts.addGap()
+                continue
+            icon_name, label, callback, checked = item
+            runnable = self._make_runnable(callback)
+            if runnable is None:
+                return False
+            if checked is not None:
+                opts.addChecked(checked, label, runnable)
+                continue
+            icon = self._drawable_id(icon_name)
+            if icon:
+                opts.add(icon, label, runnable)
+            else:
+                opts.add(label, runnable)
+        return True
+
+    def _show_options(self, anchor: Any, items: list) -> bool:
+        try:
+            opts = self._create_options(anchor)
+            if opts is None or not self._add_options_items(opts, items):
+                return False
             opts.show()
             return True
         except Exception as exc:
             log_once(self, "options", str(exc))
             return False
+
+    def _make_option_swipeback(self, root: Any, options: list, key: str) -> Any:
+        child = root.makeSwipeback()
+        child.add(
+            self._drawable_id("msg_arrow_back"),
+            t("edit_back"),
+            self._make_runnable(root.closeSwipeback),
+        )
+        child.addGap()
+        current = self._current_option(options, key)
+        option_items = [("", label, lambda value=value: self._edit_apply(key, value), index == current) for index, (label, value) in enumerate(options)]
+        if not self._add_options_items(child, option_items):
+            return None
+        return child
+
+    def _supports_swipeback(self, root: Any) -> bool:
+        try:
+            enabled = getattr(root, "swipeback", None)
+            if enabled is False:
+                return False
+            layout = get_private_field(root, "lastLayout")
+            if layout is not None and layout.getSwipeBack() is None:
+                return False
+        except Exception:
+            pass
+        return True
+
+    def _current_option(self, options: list, key: str) -> int:
+        try:
+            default = VIEW_DEFAULT_INDEX if key in (Keys.gh_view, Keys.waka_view) else 0
+            raw = self.get_setting(key, default)
+            values = [value for _, value in options]
+            return values.index(raw) if raw in values else -1
+        except Exception:
+            return -1
 
     def _show_edit_dialog(self) -> None:
         def go() -> None:
@@ -322,31 +397,72 @@ class GitHubHeatmapPlugin(BasePlugin):
                 if not is_own:
                     self._card_menu(target_id, kind, anchor=anchor)
                     return
+                root = self._create_options(anchor)
+                if root is None:
+                    return
+
+                submenus: dict[str, Any] = {}
+
+                def open_option(options: list, key: str) -> None:
+                    try:
+                        if not self._supports_swipeback(root):
+                            self._show_options(
+                                anchor,
+                                [
+                                    ("", label, lambda value=value: self._edit_apply(key, value), index == self._current_option(options, key))
+                                    for index, (label, value) in enumerate(options)
+                                ],
+                            )
+                            return
+                        child = submenus.get(key)
+                        if child is None:
+                            try:
+                                child = self._make_option_swipeback(root, options, key)
+                            except Exception:
+                                try:
+                                    root.dismiss()
+                                except Exception:
+                                    pass
+                                self._show_options(
+                                    anchor,
+                                    [
+                                        ("", label, lambda value=value: self._edit_apply(key, value), index == self._current_option(options, key))
+                                        for index, (label, value) in enumerate(options)
+                                    ],
+                                )
+                                return
+                            if child is None:
+                                return
+                            submenus[key] = child
+                        root.openSwipeback(child)
+                    except Exception as exc:
+                        log_event(self, "edit", f"submenu failed {exc!r}")
 
                 bound = bool(str(self.get_setting(Keys.bound_login, "") or "").strip())
                 waka_bound = bool(str(self.get_setting(Keys.waka_bound, "") or "").strip())
                 waka_heatmap_on = self._mode_from_setting(Keys.waka_display, WAKA_DISPLAY_MODES) != "stats"
+                view_opts = [(t(f"view_{mode}"), i) for i, mode in enumerate(VIEW_MODES)]
                 menu: list[tuple[str, str, Any] | None] = []
                 if bound:
-                    menu.append(("", t("edit_gh_view"), lambda: self._view_choice(Keys.gh_view)))
+                    menu.append(("", t("edit_gh_view"), lambda: open_option(view_opts, Keys.gh_view)))
                 if waka_bound and waka_heatmap_on:
-                    menu.append(("", t("edit_waka_view"), lambda: self._view_choice(Keys.waka_view)))
+                    menu.append(("", t("edit_waka_view"), lambda: open_option(view_opts, Keys.waka_view)))
                 modes = palette_modes(self)
                 palette_opts = [(t(f"palette_{m}"), PALETTES.index(m)) for m in modes]
                 if menu and (bound or (waka_bound and waka_heatmap_on)):
                     menu.append(None)
                 if bound:
-                    menu.append(("", t("edit_palette_gh"), lambda: self._choose_option(palette_opts, Keys.gh_palette)))
+                    menu.append(("", t("edit_palette_gh"), lambda: open_option(palette_opts, Keys.gh_palette)))
                 if waka_bound and waka_heatmap_on:
-                    menu.append(("", t("edit_palette_wk"), lambda: self._choose_option(palette_opts, Keys.wk_palette)))
+                    menu.append(("", t("edit_palette_wk"), lambda: open_option(palette_opts, Keys.wk_palette)))
                 if menu and waka_bound:
                     menu.append(None)
                 if bound and waka_bound:
                     order_opts = [(t("order_github_first"), 0), (t("order_wakatime_first"), 1)]
-                    menu.append(("", t("edit_order"), lambda: self._choose_option(order_opts, Keys.card_order)))
+                    menu.append(("", t("edit_order"), lambda: open_option(order_opts, Keys.card_order)))
                 if waka_bound:
                     waka_opts = [(t(f"waka_display_{m}"), i) for i, m in enumerate(WAKA_DISPLAY_MODES)]
-                    menu.append(("", t("edit_waka_display"), lambda: self._choose_option(waka_opts, Keys.waka_display)))
+                    menu.append(("", t("edit_waka_display"), lambda: open_option(waka_opts, Keys.waka_display)))
                 if not bound:
                     if menu:
                         menu.append(None)
@@ -356,7 +472,11 @@ class GitHubHeatmapPlugin(BasePlugin):
                 if self.get_setting(Keys.prefs_customized, False):
                     menu.append(("", t("edit_reset"), self.reset_appearance))
                 menu.append(("msg_retry", t("refresh_action"), self.force_refresh))
-                self._show_options(anchor, [None if item is None else (*item, None) for item in menu])
+                root_items = [None if item is None else (*item, None) for item in menu]
+                if not self._add_options_items(root, root_items):
+                    return
+                root.show()
+
             except Exception as exc:
                 log_event(self, "edit", f"dialog failed {exc!r}")
 
