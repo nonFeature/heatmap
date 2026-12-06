@@ -1038,19 +1038,27 @@ object HeatmapHook {
     @JvmStatic
     @JvmOverloads
     fun profileAccent(host: Any? = null): Int {
-        if (host == null) return 0
-        // color1/color2 лежат не в ProfileActivity, а в его inner TopView.
-        val topView = ReflectionCache.getFieldValue(host, "topView") ?: host
-        for (name in arrayOf("color1", "color2")) {
-            val field = ReflectionCache.getField(topView.javaClass, name) ?: continue
-            val color = try {
-                (field.get(topView) as? Number)?.toInt() ?: 0
-            } catch (_: Throwable) {
+        return try {
+            if (host == null) {
                 0
+            } else {
+                // color1/color2 лежат не в ProfileActivity, а в его inner TopView.
+                val topView = ReflectionCache.getFieldValue(host, "topView") ?: host
+                var result = 0
+                for (name in arrayOf("color1", "color2")) {
+                    val field = ReflectionCache.getField(topView.javaClass, name) ?: continue
+                    val color = (field.get(topView) as? Number)?.toInt() ?: 0
+                    if (color != 0) {
+                        result = color
+                        break
+                    }
+                }
+                result
             }
-            if (color != 0) return color
+        } catch (t: Throwable) {
+            HeatmapDebug.logOnce("profile-accent", "profileAccent: ${t.javaClass.simpleName}")
+            0
         }
-        return 0
     }
 
     /** Два цвета видимой музыкальной карточки: nowPlaying-карточка, иначе пилюля профиля. */

@@ -803,6 +803,24 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
         }
 
         fun resolveThemePalette(host: Any?, fallbackSpec: String?): IntArray {
+            return try {
+                resolveThemePaletteInternal(host, fallbackSpec)
+            } catch (t: Throwable) {
+                HeatmapDebug.logOnce("palette-resolve", "palette '${fallbackSpec ?: ""}': ${t.javaClass.simpleName}")
+                if (fallbackSpec?.trim()?.lowercase() == "theme") {
+                    DEFAULT_DARK.copyOf()
+                } else {
+                    try {
+                        resolveThemePaletteInternal(host, "theme")
+                    } catch (fallback: Throwable) {
+                        HeatmapDebug.logOnce("palette-theme-fallback", "theme palette: ${fallback.javaClass.simpleName}")
+                        DEFAULT_DARK.copyOf()
+                    }
+                }
+            }
+        }
+
+        private fun resolveThemePaletteInternal(host: Any?, fallbackSpec: String?): IntArray {
             val rawSpec = fallbackSpec?.trim().orEmpty()
             val spec = rawSpec.lowercase()
             // Старый формат — готовые пять цветов.
@@ -810,7 +828,10 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
             val bgRaw = HeatmapHook.themeColor("key_windowBackgroundWhite", host)
             val fgRaw = HeatmapHook.themeColor("key_windowBackgroundWhiteBlackText", host)
             val themeAccentRaw = HeatmapHook.themeColor("key_featuredStickers_addButton", host)
-            if (bgRaw == 0 || fgRaw == 0) return parsePalette(rawSpec)
+            if (bgRaw == 0 || fgRaw == 0) {
+                if (spec != "theme") return resolveThemePaletteInternal(host, "theme")
+                return DEFAULT_DARK.copyOf()
+            }
             // В дебажном Profile color design весь профиль залит peer-цветом;
             // цветные клетки сливаются, поэтому принудительно держим монохром.
             if (HeatmapHook.isDebugProfileColors(host)) {
@@ -841,7 +862,10 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
                 spec == "profile" -> HeatmapHook.profileAccent(host).takeIf { it != 0 } ?: themeAccentRaw
                 else -> themeAccentRaw
             }
-            if (accentRaw == 0) return parsePalette(rawSpec)
+            if (accentRaw == 0) {
+                if (spec != "theme") return resolveThemePaletteInternal(host, "theme")
+                return DEFAULT_DARK.copyOf()
+            }
             val bg = Color.rgb(Color.red(bgRaw), Color.green(bgRaw), Color.blue(bgRaw))
             val fg = compositeOver(fgRaw, bg)
             val accent = compositeOver(accentRaw, bg)
