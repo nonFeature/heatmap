@@ -1933,12 +1933,7 @@ class GitHubHeatmapPlugin(BasePlugin):
                             found_prefs = info[2]
             except Exception as exc:
                 log_once(self, "tos-profile-check", str(exc))
-        if (
-            not self._generation_ok(generation)
-            or account != self._current_account()
-            or my_id != self._safe_current_user_id(account)
-            or not found_info
-        ):
+        if not self._generation_ok(generation) or account != self._current_account() or my_id != self._safe_current_user_id(account) or not found_info:
             return
         run_on_ui_thread(lambda: self._apply_synced_profile(my_id, found_login, found_waka, found_prefs, generation))
 

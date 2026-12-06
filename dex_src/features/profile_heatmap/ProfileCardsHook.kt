@@ -101,7 +101,7 @@ object ProfileCardsHook {
     private var listenerAttachmentEnabled = false
     private val hostViews = WeakHashMap<Any, MutableSet<WeakReference<GithubRowView>>>()
     private val wakaHostViews = WeakHashMap<Any, MutableSet<WeakReference<WakatimeRowView>>>()
-    private val scrollPositions = HashMap<String, Int>()
+
     private var rowFieldCache: List<Field>? = null
     private val rowFieldCacheLock = Any()
     private val TOP_BLOCK_CHAIN = arrayOf("channelRow", "channelDividerRow", "nowPlayingRow", "nowPlayingSectionRow")
@@ -343,21 +343,6 @@ object ProfileCardsHook {
         }
     }
 
-    @JvmStatic
-    fun rememberScrollPosition(host: Any?, kind: String, position: Int) {
-        val id = dialogIdOf(host)
-        if (id <= 0L || kind.isBlank()) return
-        synchronized(scrollPositions) {
-            scrollPositions["$id:$kind"] = position.coerceAtLeast(0)
-        }
-    }
-
-    @JvmStatic
-    fun restoredScrollPosition(host: Any?, kind: String): Int? {
-        val id = dialogIdOf(host)
-        if (id <= 0L || kind.isBlank()) return null
-        return synchronized(scrollPositions) { scrollPositions["$id:$kind"] }
-    }
 
     @JvmStatic
     fun setWakatime(
@@ -714,7 +699,7 @@ object ProfileCardsHook {
         synchronized(rows) { rows.clear() }
         synchronized(wakaRows) { wakaRows.clear() }
         synchronized(profilePrefs) { profilePrefs.clear() }
-        synchronized(scrollPositions) { scrollPositions.clear() }
+
         synchronized(activeAdapters) { activeAdapters.clear() }
         synchronized(hookedListenerClasses) { hookedListenerClasses.clear() }
         synchronized(ownIndex) { ownIndex.clear() }

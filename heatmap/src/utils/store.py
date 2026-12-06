@@ -13,7 +13,6 @@ from .wakatime import clean_waka_id
 CACHE_TTL = 3 * 3600
 WAKA_CACHE_TTL = 3 * 3600
 MAX_STALE = 14 * 86400
-BINDINGS_FILE = "bindings.json"
 BINDINGS_MAX = 500
 
 _KEEP = object()
@@ -193,28 +192,7 @@ class HeatmapStore:
         with self._lock:
             if self._bindings is not None:
                 return self._bindings
-        items: dict[str, dict] = {}
-        path = os.path.join(self._dir, BINDINGS_FILE)
-        try:
-            with open(path, encoding="utf-8") as handle:
-                raw = json.load(handle)
-            if isinstance(raw, dict) and isinstance(raw.get("items"), dict):
-                items = {str(k): v for k, v in raw["items"].items() if isinstance(v, dict)}
-        except Exception:
-            items = {}
-        cutoff = int(time.time()) - MAX_STALE
         fresh: dict[str, dict] = {}
-        for key, entry in items.items():
-            try:
-                stamp = max(
-                    int(entry.get("gh_ts", 0) or 0),
-                    int(entry.get("wk_ts", 0) or 0),
-                    int(entry.get("prefs_ts", 0) or 0),
-                )
-            except Exception:
-                continue
-            if stamp > cutoff:
-                fresh[key] = entry
         with self._lock:
             self._bindings = fresh
         return fresh
@@ -251,9 +229,6 @@ class HeatmapStore:
                 )
                 for stale_key in ordered[: len(items) - BINDINGS_MAX]:
                     items.pop(stale_key, None)
-            if not os.path.isdir(self._dir):
-                os.makedirs(self._dir, exist_ok=True)
-            self._write_json(os.path.join(self._dir, BINDINGS_FILE), {"ts": now, "items": items})
         except Exception:
             pass
 
@@ -293,12 +268,3 @@ class HeatmapStore:
             return
         for stamp_key in ("gh_ts", "wk_ts", "prefs_ts"):
             entry.pop(stamp_key, None)
-        try:
-            if not os.path.isdir(self._dir):
-                os.makedirs(self._dir, exist_ok=True)
-            self._write_json(
-                os.path.join(self._dir, BINDINGS_FILE),
-                {"ts": int(time.time()), "items": items},
-            )
-        except Exception:
-            pass

@@ -127,7 +127,6 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
 
     private var scrollHost: Any? = null
     private var scrollKind = ""
-    private var pendingScrollRestore: Int? = null
     private var suppressScrollSave = false
 
     private data class LayoutMetrics(
@@ -228,17 +227,7 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
         layoutAnimationActive = false
         layoutAnchorRight = false
         pendingRightAfterModeChange = false
-        pendingScrollRestore = if (hostChanged || initialContent) ProfileCardsHook.restoredScrollPosition(newHost, kind) else null
-        scroll.onPositionChanged = { position ->
-            if (!suppressScrollSave) {
-                ProfileCardsHook.rememberScrollPosition(scrollHost, scrollKind, position)
-            }
-        }
-        if (pendingScrollRestore != null) {
-            pendingScrollEnd = false
-        } else if (hostChanged || initialContent) {
-            pendingScrollEnd = true
-        }
+        pendingScrollEnd = hostChanged || initialContent
     }
 
     protected fun updateHeightAnimationState(modeChanged: Boolean): Boolean {
@@ -259,7 +248,6 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
 
     protected fun resetScrollForViewModeChange() {
         pendingScrollEnd = false
-        pendingScrollRestore = null
         pendingRightAfterModeChange = true
         scroll.cancelPendingScroll()
         suppressScrollSave = true
@@ -371,9 +359,7 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
         layoutAnimationActive = false
         layoutAnchorRight = false
         pendingRightAfterModeChange = false
-        pendingScrollRestore = null
         scroll.cancelPendingScroll()
-        scroll.onPositionChanged = null
         host = null
     }
 
@@ -493,7 +479,6 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
         layoutAnchorRight = anchorRight
         if (anchorRight) {
             pendingScrollEnd = false
-            pendingScrollRestore = null
             scroll.cancelPendingScroll()
             suppressScrollSave = true
             scroll.stopForLayoutAnimation()
@@ -595,25 +580,15 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
         if (anchoring) suppressScrollSave = false
 
         val maxScroll = (strip.measuredWidth - viewport).coerceAtLeast(0)
-        val restored = pendingScrollRestore
         if ((layoutAnimationActive && layoutAnchorRight) || pendingRightAfterModeChange) {
-            val saveFinal = pendingRightAfterModeChange && !layoutAnimationActive
             pendingRightAfterModeChange = false
             suppressScrollSave = true
             scroll.scrollTo(maxScroll, 0)
             suppressScrollSave = false
-            if (saveFinal) ProfileCardsHook.rememberScrollPosition(scrollHost, scrollKind, maxScroll)
-        } else if (restored != null) {
-            pendingScrollRestore = null
-            suppressScrollSave = true
-            scroll.scrollTo(restored.coerceIn(0, maxScroll), 0)
-            suppressScrollSave = false
         } else if (pendingScrollEnd) {
             pendingScrollEnd = false
             suppressScrollSave = true
-            if (scroll.scrollX != maxScroll) {
-                scroll.scrollTo(maxScroll, 0)
-            }
+            scroll.scrollTo(maxScroll, 0)
             suppressScrollSave = false
             if (maxScroll > 0) {
                 scroll.scheduleScrollEndCheck(maxScroll)
@@ -1152,10 +1127,10 @@ class ContributionScrollView(
     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
         super.onScrollChanged(l, t, oldl, oldt)
         syncEdgeEffects(l, width)
-        onPositionChanged?.invoke(l)
+
     }
 
-    var onPositionChanged: ((Int) -> Unit)? = null
+
 
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
