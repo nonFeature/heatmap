@@ -1919,10 +1919,12 @@ class GitHubHeatmapPlugin(BasePlugin):
         found_login = ""
         found_waka = ""
         found_prefs = ""
+        found_info = False
         if my_id > 0:
             try:
                 answer = self._ask_for_account(f"u - {_nonce()}", account)
                 if parse_answer(answer)[0] == "info":
+                    found_info = True
                     info = parse_info(answer)
                     if info is not None:
                         found_login = clean_login(info[0])
@@ -1935,7 +1937,7 @@ class GitHubHeatmapPlugin(BasePlugin):
             not self._generation_ok(generation)
             or account != self._current_account()
             or my_id != self._safe_current_user_id(account)
-            or (not found_login and not found_waka and not found_prefs)
+            or not found_info
         ):
             return
         run_on_ui_thread(lambda: self._apply_synced_profile(my_id, found_login, found_waka, found_prefs, generation))
@@ -1951,20 +1953,13 @@ class GitHubHeatmapPlugin(BasePlugin):
         if not self._generation_ok(generation):
             return
         self.store.remember_binding(my_id, gh=login, wk=waka_id, prefs=prefs_spec or None)
+        self._apply_remote_account_config(login or None, waka_id or None, prefs_spec or None)
         if login:
             self.lookup.put(my_id, login)
-            self._set_bound(login)
         if waka_id:
             self.waka_lookup.put(my_id, waka_id)
-            try:
-                self.set_setting(Keys.waka_bound, waka_id, reload_settings=True)
-            except Exception:
-                pass
-        prefs = parse_prefs(prefs_spec) if prefs_spec else {}
-        if prefs:
-            self._restore_own_prefs(prefs)
-        else:
-            self._rerender()
+        if not prefs_spec:
+            self.prefs_lookup.remove(my_id)
         self._save_account_profile(my_id)
 
     def _present_tos(self, generation: int, attempt: int = 0) -> None:
