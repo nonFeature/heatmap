@@ -905,41 +905,21 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
             val raw = colors.filter { it != 0 }
                 .map { Color.rgb(Color.red(it), Color.green(it), Color.blue(it)) }
             if (raw.isEmpty()) return IntArray(6) { idx -> if (idx == 0) zero else mixRgb(bg, fg, idx / 5f) }
-            // Источник оттенка — самый насыщенный цвет; серые (textColor пилюли и т.п.) отбрасываем.
-            val hsl = raw.map { rgbToHsl(it) }
-            val mainIdx = hsl.indices.maxByOrNull { hsl[it][1] } ?: 0
-            val h = hsl[mainIdx][0]
-            // Приглушённые обложки поднимаем по насыщенности, иначе рампа уходит в грязь.
-            val s = (hsl[mainIdx][1] * 1.25f).coerceAtMost(0.9f)
-            // Второй цвет крутит оттенок по рампе, только если он сам цветной,
-            // достаточно светлый (у почти чёрных hue — шум) и далёк по hue.
-            var hueEnd = h
-            for (i in hsl.indices) {
-                if (i != mainIdx && hsl[i][1] >= 0.18f && hsl[i][2] >= 0.25f && hueDistance(h, hsl[i][0]) > 30f) {
-                    hueEnd = hsl[i][0]
-                    break
-                }
-            }
+            // The first color is the selected accent. Keep one hue for the
+            // whole ramp; unrelated swatches must not manufacture new colors.
+            val accent = raw.first()
+            val accentHsl = rgbToHsl(accent)
+            val chromatic = accentHsl[1] >= 0.14f
+            val hue = if (chromatic) accentHsl[0] else 0f
+            val saturation = if (chromatic) accentHsl[1].coerceAtMost(0.9f) else 0f
             val darkTheme = luma(bg) < 0.5f
-            // На тёмной теме уровни светлеют к верхним, на светлой — темнеют.
             val lStart = if (darkTheme) 0.22f else 0.78f
             val lEnd = if (darkTheme) 0.58f else 0.36f
             val result = IntArray(6)
             result[0] = zero
             for (idx in 1..5) {
                 val t = (idx - 1) / 4f
-                result[idx] = hslToColor(lerpHue(h, hueEnd, t), s, lStart + (lEnd - lStart) * t)
-            }
-            // Страховка: у глубоких синих/красных даже плановая сетка даёт малый шаг
-            // по воспринимаемой яркости. Тогда натягиваем рампу между затемнённым
-            // и высветленным акцентом — у неё гарантированный размах на любом оттенке.
-            var minDelta = Float.MAX_VALUE
-            for (idx in 2..5) minDelta = minOf(minDelta, abs(luma(result[idx]) - luma(result[idx - 1])))
-            if (hsl[mainIdx][1] < 0.12f || minDelta < 0.04f) {
-                val accent = raw[mainIdx]
-                val lo = if (darkTheme) mixRgb(accent, Color.BLACK, 0.70f) else mixRgb(accent, Color.WHITE, 0.72f)
-                val hi = if (darkTheme) mixRgb(accent, Color.WHITE, 0.35f) else mixRgb(accent, Color.BLACK, 0.40f)
-                for (idx in 1..5) result[idx] = mixRgb(lo, hi, (idx - 1) / 4f)
+                result[idx] = hslToColor(hue, saturation, lStart + (lEnd - lStart) * t)
             }
             return result
         }
@@ -985,17 +965,6 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
             )
         }
 
-        private fun hueDistance(a: Float, b: Float): Float {
-            val d = abs(a - b) % 360f
-            return minOf(d, 360f - d)
-        }
-
-        private fun lerpHue(from: Float, to: Float, t: Float): Float {
-            var delta = (to - from) % 360f
-            if (delta > 180f) delta -= 360f
-            if (delta < -180f) delta += 360f
-            return from + delta * t
-        }
 
         internal fun blendPalettes(from: IntArray, to: IntArray, amount: Float): IntArray {
             val size = maxOf(from.size, to.size)

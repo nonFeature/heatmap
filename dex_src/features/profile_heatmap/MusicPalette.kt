@@ -14,7 +14,6 @@ object MusicPalette {
     private const val MAX_PALETTE_PIXELS = 12_544
     private const val RGB_BUCKETS = 32_768
     private const val MAX_SWATCHES = 16
-    private const val MIN_POPULATION_SHARE = 0.0016f
 
     private data class Swatch(val color: Int, val population: Int)
 
@@ -87,7 +86,7 @@ object MusicPalette {
                 histogram[bucket]++
                 totalPopulation++
             }
-            if (totalPopulation == 0) null else selectTargets(medianCut(histogram, totalPopulation), totalPopulation)
+            if (totalPopulation == 0) null else selectTargets(medianCut(histogram, totalPopulation))
         } catch (_: Throwable) {
             null
         } finally {
@@ -113,13 +112,12 @@ object MusicPalette {
         )
     }
 
-    private fun expand5(value: Int): Int = (value shl 3) or (value shr 2)
+    private fun expand5(value: Int): Int = value shl 3
 
     private fun pixelAllowed(color: Int): Boolean {
-        val hsv = FloatArray(3)
-        Color.colorToHSV(color, hsv)
-        if (hsv[2] <= 0.05f || hsv[2] >= 0.95f) return false
-        return hsv[0] < 10f || hsv[0] > 37f || hsv[1] > 0.82f
+        val hsl = rgbToHsl(color)
+        if (hsl[2] <= 0.05f || hsl[2] >= 0.95f) return false
+        return hsl[0] < 10f || hsl[0] > 37f || hsl[1] > 0.82f
     }
 
     private fun medianCut(histogram: IntArray, totalPopulation: Int): List<Swatch> {
@@ -128,6 +126,9 @@ object MusicPalette {
             if (histogram[bucket] > 0) buckets.add(bucket)
         }
         if (buckets.isEmpty()) return emptyList()
+        if (buckets.size <= MAX_SWATCHES) {
+            return buckets.map { bucket -> Swatch(bucketColor(bucket), histogram[bucket]) }
+        }
 
         val boxes = ArrayList<ColorBox>()
         boxes.add(ColorBox(buckets, totalPopulation))
@@ -137,7 +138,7 @@ object MusicPalette {
             for (index in boxes.indices) {
                 val box = boxes[index]
                 if (box.buckets.size <= 1) continue
-                val score = box.volume().toLong() * box.population.toLong()
+                val score = box.volume().toLong()
                 if (score > bestScore) {
                     bestScore = score
                     splitIndex = index
@@ -151,17 +152,20 @@ object MusicPalette {
                 box.channelRange(1) >= box.channelRange(2) -> 1
                 else -> 2
             }
-            val sorted = box.buckets.sortedWith(compareBy<Int> { channelValue(it, channel) }.thenBy { it })
-            val halfPopulation = (box.population + 1) / 2
+            val sorted = box.buckets.sortedBy { sortKey(it, channel) }
+            val halfPopulation = box.population / 2
             var cumulative = 0
-            var cut = 0
-            while (cut < sorted.lastIndex && cumulative < halfPopulation) {
-                cumulative += histogram[sorted[cut]]
-                cut++
+            var cut = sorted.lastIndex - 1
+            for (position in sorted.indices) {
+                cumulative += histogram[sorted[position]]
+                if (cumulative >= halfPopulation) {
+                    cut = position.coerceAtMost(sorted.lastIndex - 1)
+                    break
+                }
             }
-            cut = cut.coerceIn(1, sorted.lastIndex)
-            val left = sorted.subList(0, cut).toMutableList()
-            val right = sorted.subList(cut, sorted.size).toMutableList()
+            cut = cut.coerceIn(0, sorted.lastIndex - 1)
+            val left = sorted.subList(0, cut + 1).toMutableList()
+            val right = sorted.subList(cut + 1, sorted.size).toMutableList()
             if (left.isEmpty() || right.isEmpty()) {
                 boxes.add(box)
                 break
@@ -170,7 +174,7 @@ object MusicPalette {
             boxes.add(ColorBox(right, right.sumOf { histogram[it] }))
         }
 
-        return boxes.map { box ->
+        return boxes.mapNotNull { box ->
             var red = 0L
             var green = 0L
             var blue = 0L
@@ -185,14 +189,12 @@ object MusicPalette {
             val red5 = (red.toFloat() / population).roundToInt().coerceIn(0, 31)
             val green5 = (green.toFloat() / population).roundToInt().coerceIn(0, 31)
             val blue5 = (blue.toFloat() / population).roundToInt().coerceIn(0, 31)
-            Swatch(
-                Color.rgb(expand5(red5), expand5(green5), expand5(blue5)),
-                population,
-            )
+            val color = Color.rgb(expand5(red5), expand5(green5), expand5(blue5))
+            color.takeIf { pixelAllowed(it) }?.let { Swatch(it, population) }
         }
     }
 
-    private fun selectTargets(swatches: List<Swatch>, totalPopulation: Int): IntArray? {
+    private fun selectTargets(swatches: List<Swatch>): IntArray? {
         if (swatches.isEmpty()) return null
         val targets = arrayOf(
             Target(0.35f, 1.0f, 1.0f, 0.55f, 0.74f, 1.0f),
@@ -205,17 +207,15 @@ object MusicPalette {
         val hsl = swatches.map { rgbToHsl(it.color) }
         val dominantPopulation = swatches.maxOf { it.population }.coerceAtLeast(1)
         val used = HashSet<Int>()
-        val selected = ArrayList<Int>(targets.size)
+        val selectedByTarget = arrayOfNulls<Swatch>(targets.size)
 
-        for (target in targets) {
+        for ((targetIndex, target) in targets.withIndex()) {
             var bestIndex = -1
             var bestScore = Float.NEGATIVE_INFINITY
             for (index in swatches.indices) {
-                if (index in used) continue
+                if (swatches[index].color in used) continue
                 val saturation = hsl[index][1]
                 val lightness = hsl[index][2]
-                val populationShare = swatches[index].population.toFloat() / totalPopulation
-                if (populationShare < MIN_POPULATION_SHARE) continue
                 if (saturation !in target.saturationMin..target.saturationMax) continue
                 if (lightness !in target.lightnessMin..target.lightnessMax) continue
                 val score = scoreSwatch(
@@ -231,16 +231,33 @@ object MusicPalette {
                 }
             }
             if (bestIndex >= 0) {
-                used.add(bestIndex)
-                selected.add(liftIfDark(swatches[bestIndex].color))
+                used.add(swatches[bestIndex].color)
+                selectedByTarget[targetIndex] = swatches[bestIndex]
             }
         }
 
-        if (selected.isEmpty()) {
-            val fallback = chooseMain(swatches, totalPopulation) ?: return null
-            selected.add(liftIfDark(fallback))
+        val selected = selectedByTarget.filterNotNull()
+        if (selected.isEmpty()) return intArrayOf(liftIfDark(Color.BLACK))
+
+        val accentOrder = intArrayOf(1, 0, 2, 4, 3, 5)
+        val accentCandidates = ArrayList<Swatch>(selected.size)
+        for (targetIndex in accentOrder) {
+            val swatch = selectedByTarget.getOrNull(targetIndex)
+            if (swatch != null) {
+                accentCandidates.add(swatch)
+            }
         }
-        return selected.toIntArray()
+        val accent = chooseAccent(accentCandidates)
+        val output = ArrayList<Int>(selected.size)
+        if (accent == null) {
+            output.add(liftIfDark(Color.BLACK))
+        } else {
+            output.add(liftIfDark(accent.color))
+        }
+        for (swatch in selected) {
+            if (swatch != accent) output.add(liftIfDark(swatch.color))
+        }
+        return output.toIntArray()
     }
 
     private fun scoreSwatch(
@@ -255,36 +272,26 @@ object MusicPalette {
             (population.toFloat() / dominantPopulation) * 0.24f
     }
 
-    private fun chooseMain(swatches: List<Swatch>, totalPopulation: Int): Int? {
-        val hsv = Array(swatches.size) { FloatArray(3) }
-        var hasOutsideYellowGreen = false
-        for (index in swatches.indices) {
-            Color.colorToHSV(swatches[index].color, hsv[index])
-            if (hsv[index][1] >= 0.1f && hsv[index][2] >= 0.2f &&
-                hsv[index][0] !in 30f..80f) {
-                hasOutsideYellowGreen = true
-            }
-        }
+    private fun chooseAccent(swatches: List<Swatch>): Swatch? {
+        if (swatches.isEmpty()) return null
+        val totalPopulation = swatches.sumOf { it.population }.coerceAtLeast(1)
         var best: Swatch? = null
         var bestScore = Float.NEGATIVE_INFINITY
-        for (index in swatches.indices) {
-            val value = hsv[index][2]
-            val saturation = hsv[index][1]
-            val share = swatches[index].population.toFloat() / totalPopulation
-            if (value < 0.2f || saturation < 0.1f || share < MIN_POPULATION_SHARE) continue
-            val hue = hsv[index][0]
-            val huePenalty = if (hasOutsideYellowGreen && hue in 30f..80f) {
-                (1f - abs(55f - hue) / 25f).coerceIn(0f, 1f) * 2f
-            } else {
-                0f
-            }
+        for (swatch in swatches) {
+            val hsv = FloatArray(3)
+            Color.colorToHSV(swatch.color, hsv)
+            val saturation = hsv[1]
+            val value = hsv[2]
+            if (saturation < 0.1f || value < 0.2f) continue
+            val share = swatch.population.toFloat() / totalPopulation
+            val huePenalty = if (hsv[0] in 30f..80f) 1f else 0f
             val score = saturation * value + share - huePenalty
             if (score > bestScore) {
                 bestScore = score
-                best = swatches[index]
+                best = swatch
             }
         }
-        return best?.color ?: swatches.maxByOrNull { it.population }?.color
+        return best
     }
 
     private fun liftIfDark(color: Int): Int {
@@ -298,9 +305,9 @@ object MusicPalette {
             0.0722f * linear(Color.blue(color))
         if (luminance >= 0.12f) return color
         return Color.rgb(
-            (Color.red(color) + (255 - Color.red(color)) * 0.20f).roundToInt(),
-            (Color.green(color) + (255 - Color.green(color)) * 0.20f).roundToInt(),
-            (Color.blue(color) + (255 - Color.blue(color)) * 0.20f).roundToInt(),
+            (Color.red(color) + (255 - Color.red(color)) * 0.20f).toInt(),
+            (Color.green(color) + (255 - Color.green(color)) * 0.20f).toInt(),
+            (Color.blue(color) + (255 - Color.blue(color)) * 0.20f).toInt(),
         )
     }
 
@@ -327,6 +334,17 @@ object MusicPalette {
             0 -> (bucket shr 10) and 31
             1 -> (bucket shr 5) and 31
             else -> bucket and 31
+        }
+    }
+
+    private fun sortKey(bucket: Int, channel: Int): Int {
+        val red = (bucket shr 10) and 31
+        val green = (bucket shr 5) and 31
+        val blue = bucket and 31
+        return when (channel) {
+            0 -> bucket
+            1 -> (green shl 10) or (red shl 5) or blue
+            else -> (blue shl 10) or (green shl 5) or red
         }
     }
 }
