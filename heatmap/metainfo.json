@@ -2,7 +2,7 @@
   "name": "Heatmap",
   "description": "{description}",
   "id": "heatmap",
-  "version": "0.21",
+  "version": "0.67",
   "author": "@nonPlugins",
   "app_version": ">=13.1.1",
   "sdk_version": ">=1.4.5.0",
