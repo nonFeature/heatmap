@@ -319,7 +319,7 @@ class GitHubHeatmapPlugin(BasePlugin):
             self._configure_options(opts, anchor)
         return opts
 
-    def _add_options_items(self, opts: Any, items: list) -> bool:
+    def _add_options_items(self, opts: Any, items: list, checked_items: list[Any] | None = None) -> bool:
         for item in items:
             if item is None:
                 opts.addGap()
@@ -330,6 +330,12 @@ class GitHubHeatmapPlugin(BasePlugin):
                 return False
             if checked is not None:
                 opts.addChecked(checked, label, runnable)
+                if checked_items is not None:
+                    try:
+                        layout = opts.getLinearLayout()
+                        checked_items.append(layout.getChildAt(layout.getChildCount() - 1))
+                    except Exception:
+                        checked_items.append(None)
                 continue
             icon = self._drawable_id(icon_name)
             if icon:
@@ -337,6 +343,16 @@ class GitHubHeatmapPlugin(BasePlugin):
             else:
                 opts.add(label, runnable)
         return True
+
+    @staticmethod
+    def _move_checked_option(checked_items: list[Any], selected_index: int) -> None:
+        for index, item in enumerate(checked_items):
+            if item is None:
+                continue
+            try:
+                item.setChecked(index == selected_index)
+            except Exception:
+                pass
 
     def _show_options(self, anchor: Any, items: list) -> bool:
         try:
@@ -358,8 +374,20 @@ class GitHubHeatmapPlugin(BasePlugin):
         )
         child.addGap()
         current = self._current_option(options, key)
-        option_items = [("", label, lambda value=value: self._edit_apply(key, value), index == current) for index, (label, value) in enumerate(options)]
-        if not self._add_options_items(child, option_items):
+        checked_items: list[Any] = []
+
+        def apply_option(value: Any, index: int) -> None:
+            if self._edit_apply(key, value):
+                self._move_checked_option(checked_items, index)
+
+        option_items = []
+        for index, (label, value) in enumerate(options):
+
+            def callback(value=value, index=index):
+                return apply_option(value, index)
+
+            option_items.append(("", label, callback, index == current))
+        if not self._add_options_items(child, option_items, checked_items):
             return None
         return child
 
@@ -552,16 +580,17 @@ class GitHubHeatmapPlugin(BasePlugin):
 
         run_on_ui_thread(go)
 
-    def _edit_apply(self, key: str, value: Any) -> None:
+    def _edit_apply(self, key: str, value: Any) -> bool:
         try:
             self.set_setting(key, value, reload_settings=False)
             self.set_setting(Keys.prefs_customized, True, reload_settings=False)
         except Exception as exc:
             log_once(self, "edit-apply", str(exc))
-            return
+            return False
         self.refresh_config()
         self._refresh_style()
         self._schedule_prefs_sync()
+        return True
 
     def _generation_ok(self, generation: int) -> bool:
         return self._alive and generation == self._generation
