@@ -1,5 +1,6 @@
 from typing import Any
 
+import client_utils
 from base_plugin import MethodHook
 from hook_utils import find_class
 
@@ -12,7 +13,9 @@ class ProfileHeatmapHook(MethodHook):
 
     def after_hooked_method(self, param: Any) -> None:
         try:
-            self.plugin.handle_profile(param.thisObject)
+            get_hook_account = getattr(client_utils, "get_hook_account", None)
+            account = get_hook_account() if callable(get_hook_account) else None
+            self.plugin.handle_profile(param.thisObject, account=account)
         except Exception as exc:
             log_once(self.plugin, "hook", str(exc))
 

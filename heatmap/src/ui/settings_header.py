@@ -1,6 +1,7 @@
 import weakref
 from typing import Any
 
+import client_utils
 from base_plugin import MethodHook
 from hook_utils import find_class, get_private_field
 
@@ -19,9 +20,9 @@ def _set_header_icon(image_view: Any, icon_spec: str) -> None:
             jint = int
 
         media_controller = find_class("org.telegram.messenger.MediaDataController")
-        user_config = find_class("org.telegram.messenger.UserConfig")
         theme = find_class("org.telegram.ui.ActionBar.Theme")
-        account = int(getattr(user_config, "selectedAccount", 0))
+        get_selected = getattr(client_utils, "get_selected_account", None)
+        account = int(get_selected()) if callable(get_selected) else 0
         if not media_controller:
             return
         controller = media_controller.getInstance(account)

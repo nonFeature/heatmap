@@ -96,19 +96,19 @@ def _answer_text(response: Any) -> str:
 def _messages_controller(account: int | None = None) -> Any:
     if account is None:
         return client_utils.get_messages_controller()
-    try:
-        return client_utils.get_messages_controller(account)
-    except TypeError:
-        return client_utils.get_messages_controller()
+    get_client = getattr(client_utils, "get_client", None)
+    if callable(get_client):
+        return get_client(int(account)).get_messages_controller()
+    return client_utils.get_messages_controller(account)
 
 
 def _connections_manager(account: int | None = None) -> Any:
     if account is None:
         return client_utils.get_connections_manager()
-    try:
-        return client_utils.get_connections_manager(account)
-    except TypeError:
-        return client_utils.get_connections_manager()
+    get_client = getattr(client_utils, "get_client", None)
+    if callable(get_client):
+        return get_client(int(account)).get_connections_manager()
+    return client_utils.get_connections_manager(account)
 
 
 def _send_sync(request: Any, timeout: float, account: int | None = None) -> Any:
@@ -126,10 +126,11 @@ def _send_sync(request: Any, timeout: float, account: int | None = None) -> Any:
         if account is None:
             token = int(client_utils.send_request(request, on_result) or 0)
         else:
-            try:
-                token = int(client_utils.send_request(request, on_result, account) or 0)
-            except TypeError:
-                token = int(client_utils.send_request(request, on_result) or 0)
+            get_client = getattr(client_utils, "get_client", None)
+            if callable(get_client):
+                token = int(get_client(int(account)).send_request(request, on_result) or 0)
+            else:
+                token = int(client_utils.send_request(request, on_result, account=account) or 0)
     except Exception as exc:
         errors.append(f"send_request: {exc!r}")
     if not token:

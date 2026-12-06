@@ -11,6 +11,7 @@ from org.telegram.messenger.browser import Browser
 from ui.alert import AlertDialogBuilder
 from ui.bulletin import BulletinHelper
 
+from .features.account_switch import register_account_switch
 from .features.profile_heatmap import register_profile_heatmap
 from .methods import get_system_language, t
 from .ui.settings import Keys, get_settings_list, palette_modes
@@ -40,9 +41,11 @@ NO_DAY = "."
 LINK_POLL_INTERVAL = 5.0
 LINK_POLL_TIMEOUT = 15 * 60
 FAIL_BACKOFF = 600
+PREFS_SYNC_DELAY = 3.0
 
 __id__ = "heatmap"
 __name__ = "Heatmap"
+__sdk_version__ = ">=1.4.5.0"
 try:
     from elyx import metainfo as _metainfo
 
@@ -145,6 +148,10 @@ class GitHubHeatmapPlugin(BasePlugin):
         self.info_inflight: set[int] = set()
         self._prefs_sync_lock = threading.Lock()
         self._prefs_sync_seq = 0
+        self._prefs_sync_timer: Any = None
+        self._prefs_sync_account: int | None = None
+        self._prefs_sync_user_id = 0
+        self._prefs_sync_dirty = False
         self._waka_stats: dict[str, dict] = {}
         self.waka_stats_inflight: set[str] = set()
         self.waka_pending: dict[str, set[int]] = {}
@@ -159,6 +166,9 @@ class GitHubHeatmapPlugin(BasePlugin):
         self._generation = 0
         self._alive = False
         self._activated = False
+        self._active_account: int | None = None
+        self._active_user_id = 0
+        self._switch_prepared_for: int | None = None
 
     def _migrate_view_modes(self) -> None:
         # Separate keys make migration safe to retry if one write fails.
@@ -628,7 +638,11 @@ class GitHubHeatmapPlugin(BasePlugin):
     def _ensure_profile_info(self, dialog_id: int, account: int | None = None) -> None:
         if not self._alive or not self.config.tos_accepted or dialog_id <= 0:
             return
-        own = dialog_id == self._current_user_id()
+        if account is None:
+            account = self._active_account
+        if account is None:
+            account = self._current_account()
+        own = dialog_id == self._safe_current_user_id(account)
         need_gh = self.lookup.get(dialog_id) is False
         need_wk = self.waka_lookup.get(dialog_id) is False
         need_prefs = self.prefs_lookup.get(dialog_id) is False
@@ -697,8 +711,23 @@ class GitHubHeatmapPlugin(BasePlugin):
             kind = parse_answer(answer)[0]
             if kind == "pending":
                 return
+            if kind == "none":
+                self.lookup.put(dialog_id, None)
+                self.waka_lookup.put(dialog_id, None)
+                self.prefs_lookup.put(dialog_id, None)
+                run_on_ui_thread(
+                    lambda: self._apply_remote_account_config_if_current(
+                        generation,
+                        int(account) if account is not None else self._current_account(),
+                        dialog_id,
+                        None,
+                        None,
+                        None,
+                    )
+                )
+                return
             result = parse_info(answer)
-            if result is None:
+            if kind != "info" or result is None:
                 log_once(self, "info-lookup", f"kind={kind}")
                 return
             gh_login = clean_login(result[0]) or None
@@ -783,49 +812,117 @@ class GitHubHeatmapPlugin(BasePlugin):
             return
         generation = self._generation
         spec = serialize_prefs(self.config)
+        account = self._active_account
+        if account is None:
+            account = self._current_account()
+        user_id = self._active_user_id or self._safe_current_user_id(account)
         with self._prefs_sync_lock:
             self._prefs_sync_seq += 1
             seq = self._prefs_sync_seq
-        threading.Thread(
-            target=self._sync_prefs_worker,
-            args=(generation, seq, spec),
-            daemon=True,
-        ).start()
+            previous = self._prefs_sync_timer
+            if previous is not None:
+                try:
+                    previous.cancel()
+                except Exception:
+                    pass
+            self._prefs_sync_account = account
+            self._prefs_sync_user_id = user_id
+            self._prefs_sync_dirty = True
 
-    def _sync_prefs_worker(self, generation: int, seq: int, spec: str) -> None:
-        if not self._generation_ok(generation) or not self.config.tos_accepted:
+            def callback() -> None:
+                self._sync_prefs_worker(generation, seq, spec, account, user_id)
+
+            try:
+                timer = threading.Timer(PREFS_SYNC_DELAY, callback)
+            except TypeError:
+                timer = threading.Thread(target=callback, args=(), daemon=True)
+            timer.daemon = True
+            self._prefs_sync_timer = timer
+        timer.start()
+
+    def _sync_prefs_worker(
+        self,
+        generation: int,
+        seq: int,
+        spec: str,
+        account: int | None = None,
+        user_id: int = 0,
+        force: bool = False,
+    ) -> None:
+        if account is None:
+            account = self._current_account()
+        if user_id <= 0:
+            user_id = self._safe_current_user_id(account)
+        if (not self._alive if force else not self._generation_ok(generation)) or not self.config.tos_accepted:
             return
         with self._prefs_sync_lock:
-            if seq != self._prefs_sync_seq:
+            if not force and seq != self._prefs_sync_seq:
+                return
+        if not force:
+            if account != self._current_account() or user_id != self._safe_current_user_id(account):
                 return
         try:
-            kind, value, _ = parse_answer(ask(self.config.bot, f"p {spec} {_nonce()}"))
+            kind, value, _ = parse_answer(self._ask_for_account(f"p {spec} {_nonce()}", account))
         except Exception as exc:
             log_event(self, "prefs-sync", f"FAILED: {type(exc).__name__} {exc}")
             return
-        if not self._generation_ok(generation):
+        if not force and not self._generation_ok(generation):
             return
         with self._prefs_sync_lock:
-            if seq != self._prefs_sync_seq:
+            if seq != self._prefs_sync_seq and not force:
                 return
         if kind == "prefs":
-            my_id = self._current_user_id()
-            if my_id > 0:
-                saved = value or spec
-                self.prefs_lookup.put(my_id, saved)
-                self.store.remember_binding(my_id, prefs=saved)
+            saved = value or spec
+            if user_id > 0:
+                self.prefs_lookup.put(user_id, saved)
+                self.store.remember_binding(user_id, prefs=saved)
+            with self._prefs_sync_lock:
+                if force or seq == self._prefs_sync_seq:
+                    self._prefs_sync_dirty = False
         else:
             log_event(self, "prefs-sync", f"rejected: kind={kind} value={value}")
+
+    def _cancel_prefs_sync(self, *, flush: bool = False) -> None:
+        with self._prefs_sync_lock:
+            timer = self._prefs_sync_timer
+            self._prefs_sync_timer = None
+            self._prefs_sync_seq += 1
+            seq = self._prefs_sync_seq
+            account = self._prefs_sync_account
+            user_id = self._prefs_sync_user_id
+            dirty = self._prefs_sync_dirty
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:
+                pass
+        if not flush or not dirty or not self._alive or not self.config.tos_accepted:
+            return
+        if account is None:
+            account = self._active_account
+        if user_id <= 0:
+            user_id = self._active_user_id or self._safe_current_user_id(account)
+        if account is None or user_id <= 0:
+            return
+        generation = self._generation
+        spec = serialize_prefs(self.config)
+        threading.Thread(
+            target=self._sync_prefs_worker,
+            args=(generation, seq, spec, account, user_id, True),
+            daemon=True,
+        ).start()
 
     def reset_appearance(self, *_args: Any, **_kwargs: Any) -> None:
         threading.Thread(target=self._reset_appearance_worker, daemon=True).start()
 
     def _reset_appearance_worker(self) -> None:
         generation = self._generation
+        account = self._active_account
+        user_id = self._active_user_id or self._safe_current_user_id(account)
         with self._prefs_sync_lock:
             self._prefs_sync_seq += 1
         try:
-            answer = ask(self.config.bot, f"p - {_nonce()}")
+            answer = self._ask_for_account(f"p - {_nonce()}", account)
         except Exception as exc:
             log_event(self, "prefs-reset", f"ask failed {exc!r}")
             self._toast(f"{t('link_err_net')} ({exc})", error=True)
@@ -854,7 +951,7 @@ class GitHubHeatmapPlugin(BasePlugin):
             self._toast(t("appearance_reset_err"), error=True)
             return
         self.refresh_config()
-        my_id = self._current_user_id()
+        my_id = user_id or self._current_user_id()
         if my_id > 0:
             self.prefs_lookup.remove(my_id)
             self.store.remember_binding(my_id, prefs="")
@@ -1035,11 +1132,20 @@ class GitHubHeatmapPlugin(BasePlugin):
     def has_premium(self) -> bool:
         try:
             get_cfg = getattr(client_utils, "get_user_config", None)
-            cfg = get_cfg() if callable(get_cfg) else None
+            cfg = get_cfg(self._active_account) if callable(get_cfg) and self._active_account is not None else None
+            if cfg is None and callable(get_cfg):
+                try:
+                    cfg = get_cfg()
+                except TypeError:
+                    pass
+            if cfg is None:
+                get_client = getattr(client_utils, "get_client", None)
+                if callable(get_client):
+                    cfg = get_client(self._current_account()).get_user_config()
             if cfg is None:
                 cfg_cls = find_class("org.telegram.messenger.UserConfig")
                 if cfg_cls is not None:
-                    cfg = cfg_cls.getInstance(int(getattr(cfg_cls, "selectedAccount", 0) or 0))
+                    cfg = cfg_cls.getInstance(int(self._current_account()))
             get_user = getattr(cfg, "getCurrentUser", None) if cfg is not None else None
             user = get_user() if callable(get_user) else None
             if user is not None:
@@ -1096,14 +1202,16 @@ class GitHubHeatmapPlugin(BasePlugin):
 
     def _link_waka_worker(self, api_key: str) -> None:
         generation = self._generation
+        account = self._active_account
+        user_id = self._active_user_id or self._safe_current_user_id(account)
         try:
-            answer = ask(self.config.bot, f"w {api_key} {_nonce()}")
+            answer = self._ask_for_account(f"w {api_key} {_nonce()}", account)
         except Exception as exc:
             log_event(self, "waka-link", f"ask failed {type(exc).__name__}")
             self._toast(f"{t('link_err_net')} ({exc})", error=True)
             return
         kind, value, _ = parse_answer(answer)
-        if not self._generation_ok(generation):
+        if not self._generation_ok(generation) or user_id != self._safe_current_user_id(account):
             return
         if kind == "wakatime":
             waka_id = clean_waka_id(value)
@@ -1113,9 +1221,8 @@ class GitHubHeatmapPlugin(BasePlugin):
             self.waka_lookup.clear()
             self._set_waka_bound(waka_id)
             self.refresh_config()
-            my_id = self._current_user_id()
-            if my_id > 0:
-                self.waka_lookup.put(my_id, waka_id)
+            if user_id > 0:
+                self.waka_lookup.put(user_id, waka_id)
                 self._waka_stats.pop(waka_id, None)
             run_on_ui_thread(self._rerender)
             self._toast(t("waka_linked"), error=False)
@@ -1127,22 +1234,23 @@ class GitHubHeatmapPlugin(BasePlugin):
 
     def _unlink_waka_worker(self) -> None:
         generation = self._generation
+        account = self._active_account
+        user_id = self._active_user_id or self._safe_current_user_id(account)
         try:
-            answer = ask(self.config.bot, f"dw {_nonce()}")
+            answer = self._ask_for_account(f"dw {_nonce()}", account)
         except Exception as exc:
             log_event(self, "waka-unlink", f"ask failed {exc!r}")
             self._toast(f"{t('link_err_net')} ({exc})", error=True)
             return
         kind, value, _ = parse_answer(answer)
-        if not self._generation_ok(generation):
+        if not self._generation_ok(generation) or user_id != self._safe_current_user_id(account):
             return
         self.waka_lookup.clear()
         if kind == "deleted":
             self._set_waka_bound("")
             self.refresh_config()
-            my_id = self._current_user_id()
-            if my_id > 0:
-                run_on_ui_thread(lambda did=my_id: dex_bridge.clear_wakatime(did))
+            if user_id > 0:
+                run_on_ui_thread(lambda did=user_id: dex_bridge.clear_wakatime(did))
             self._toast(t("waka_unlinked"), error=False)
         elif kind == "err" and value == "none":
             self._set_waka_bound("")
@@ -1199,12 +1307,13 @@ class GitHubHeatmapPlugin(BasePlugin):
             self._toast(t("link_check_none"), error=True)
             return
         generation = self._generation
-        my_id = self._current_user_id()
+        account = self._active_account
+        my_id = self._active_user_id or self._safe_current_user_id(account)
         if my_id <= 0:
             self._toast(t("link_err_generic"), error=True)
             return
         try:
-            answer = ask(self.config.bot, f"u - {_nonce()}")
+            answer = self._ask_for_account(f"u - {_nonce()}", account)
         except Exception as exc:
             log_event(self, "check", f"failed {exc!r}")
             self._toast(f"{t('link_err_net')} ({exc})", error=True)
@@ -1278,13 +1387,15 @@ class GitHubHeatmapPlugin(BasePlugin):
     def _link_flow(self, stop: threading.Event) -> None:
         generation = self._generation
         try:
-            answer = ask(self.config.bot, f"l {_nonce()}")
+            account = self._active_account
+            user_id = self._active_user_id or self._safe_current_user_id(account)
+            answer = self._ask_for_account(f"l {_nonce()}", account)
         except Exception as exc:
             log_event(self, "link", f"ask failed: {exc!r}")
             self._link_finish(f"{t('link_err_net')} ({exc})", error=True)
             return
         kind, value, extra = parse_answer(answer)
-        if not self._generation_ok(generation):
+        if not self._generation_ok(generation) or user_id != self._safe_current_user_id(account):
             return
         if kind != "code":
             self._link_finish(self._link_error(kind, value), error=True)
@@ -1293,7 +1404,7 @@ class GitHubHeatmapPlugin(BasePlugin):
         self._copy_code(value)
         self._show_code(value, extra or "https://github.com/login/device")
 
-        my_id = self._current_user_id()
+        my_id = user_id
         if my_id <= 0:
             self._link_finish(t("link_err_generic"), error=True)
             return
@@ -1302,7 +1413,7 @@ class GitHubHeatmapPlugin(BasePlugin):
             if stop.wait(LINK_POLL_INTERVAL):
                 break
             try:
-                answer = ask(self.config.bot, f"u - {_nonce()}")
+                answer = self._ask_for_account(f"u - {_nonce()}", account)
             except Exception as exc:
                 log_once(self, "link-poll", str(exc))
                 continue
@@ -1347,7 +1458,9 @@ class GitHubHeatmapPlugin(BasePlugin):
     def _unlink_worker(self) -> None:
         generation = self._generation
         try:
-            answer = ask(self.config.bot, f"d {_nonce()}")
+            account = self._active_account
+            user_id = self._active_user_id or self._safe_current_user_id(account)
+            answer = self._ask_for_account(f"d {_nonce()}", account)
         except Exception as exc:
             log_event(self, "unlink", f"ask failed {exc!r}")
             self._toast(f"{t('link_err_net')} ({exc})", error=True)
@@ -1356,6 +1469,8 @@ class GitHubHeatmapPlugin(BasePlugin):
         if not self._generation_ok(generation):
             return
         self.lookup.clear()
+        if user_id != self._safe_current_user_id(account):
+            return
         if kind == "deleted":
             self.refresh_config()
             self._set_bound("")
@@ -1503,9 +1618,19 @@ class GitHubHeatmapPlugin(BasePlugin):
         self._alive = True
         self._activated = False
         self._tos_dialog = None
+        self._active_account = self._current_account()
+        self._active_user_id = self._safe_current_user_id(self._active_account)
+        self._load_account_profile(self._active_user_id)
         self.refresh_config()
         if self.config.tos_accepted:
             self._activate()
+            if self._active_user_id > 0:
+                generation = self._generation
+                threading.Thread(
+                    target=self._sync_account_profile,
+                    args=(generation, self._active_account, self._active_user_id),
+                    daemon=True,
+                ).start()
             return
         if self._has_local_profile():
             self.set_setting(Keys.tos_accepted, True, reload_settings=True)
@@ -1549,35 +1674,254 @@ class GitHubHeatmapPlugin(BasePlugin):
     def _has_local_profile(self) -> bool:
         return bool(clean_login(str(self.get_setting(Keys.bound_login, "") or "")))
 
-    def _current_user_id(self) -> int:
+    @staticmethod
+    def _account_setting_keys() -> tuple[str, ...]:
+        return (
+            Keys.bound_login,
+            Keys.waka_bound,
+            Keys.gh_view,
+            Keys.waka_view,
+            Keys.card_order,
+            Keys.waka_display,
+            Keys.prefs_customized,
+            Keys.gh_palette,
+            Keys.wk_palette,
+        )
+
+    def _current_account(self) -> int:
         try:
-            get_cfg = getattr(client_utils, "get_user_config", None)
-            if get_cfg is not None:
-                user_config = get_cfg()
-                if user_config is not None:
-                    return int(user_config.getClientUserId() or 0)
+            get_selected = getattr(client_utils, "get_selected_account", None)
+            if callable(get_selected):
+                return int(get_selected())
+        except Exception as exc:
+            log_once(self, "account-id", str(exc))
+        return 0
+
+    def _safe_current_user_id(self, account: int | None = None) -> int:
+        try:
+            return int(self._current_user_id(account) or 0)
+        except TypeError:
+            try:
+                return int(self._current_user_id() or 0)
+            except Exception:
+                return 0
+        except Exception:
+            return 0
+
+    def _account_profiles(self) -> dict[str, dict[str, Any]]:
+        raw = self.get_setting(Keys.account_profiles, {})
+        if not isinstance(raw, dict):
+            return {}
+        return {str(user_id): dict(values) for user_id, values in raw.items() if isinstance(values, dict) and str(user_id).isdigit()}
+
+    def _save_account_profile(self, user_id: int | None = None) -> None:
+        active_user_id = int(getattr(self, "_active_user_id", 0) or 0)
+        user_id = active_user_id if user_id is None else int(user_id or 0)
+        if user_id <= 0:
+            return
+        profiles = self._account_profiles()
+        profiles[str(user_id)] = {key: self.get_setting(key, None) for key in self._account_setting_keys()}
+        self.set_setting(Keys.account_profiles, profiles, reload_settings=False)
+
+    def _reset_visible_account_profile(self) -> None:
+        defaults = {
+            Keys.bound_login: "",
+            Keys.waka_bound: "",
+            Keys.gh_view: VIEW_DEFAULT_INDEX,
+            Keys.waka_view: VIEW_DEFAULT_INDEX,
+            Keys.card_order: 0,
+            Keys.waka_display: 0,
+            Keys.prefs_customized: False,
+            Keys.gh_palette: 0,
+            Keys.wk_palette: 0,
+        }
+        for key, value in defaults.items():
+            self.set_setting(key, value, reload_settings=False)
+
+    def _load_account_profile(self, user_id: int) -> None:
+        if user_id <= 0:
+            return
+        profiles = self._account_profiles()
+        profile = profiles.get(str(user_id))
+        if profile is None:
+            self._save_account_profile(user_id)
+            return
+        for key in self._account_setting_keys():
+            if key in profile:
+                self.set_setting(key, profile[key], reload_settings=False)
+
+    def _apply_remote_account_config(
+        self,
+        login: str | None,
+        waka_id: str | None,
+        prefs_spec: str | None,
+    ) -> None:
+        self._reset_visible_account_profile()
+        if login:
+            self.set_setting(Keys.bound_login, clean_login(login), reload_settings=False)
+        if waka_id:
+            self.set_setting(Keys.waka_bound, clean_waka_id(waka_id), reload_settings=False)
+        parsed = parse_prefs(prefs_spec or "")
+        for key, modes, setting_key in (
+            ("card_order", CARD_ORDERS, Keys.card_order),
+            ("waka_display", WAKA_DISPLAY_MODES, Keys.waka_display),
+            ("gh_view", VIEW_MODES, Keys.gh_view),
+            ("waka_view", VIEW_MODES, Keys.waka_view),
+            ("gh_palette", PALETTES, Keys.gh_palette),
+            ("wk_palette", PALETTES, Keys.wk_palette),
+        ):
+            if key in parsed:
+                self.set_setting(setting_key, modes.index(parsed[key]), reload_settings=False)
+        self.set_setting(Keys.prefs_customized, bool(parsed), reload_settings=False)
+        self.refresh_config()
+        self._save_account_profile()
+        self._refresh_style()
+
+    def _apply_remote_account_config_if_current(
+        self,
+        generation: int,
+        account: int,
+        user_id: int,
+        login: str | None,
+        waka_id: str | None,
+        prefs_spec: str | None,
+    ) -> None:
+        if not self._generation_ok(generation):
+            return
+        if self._active_account != account or self._active_user_id != user_id:
+            return
+        if account != self._current_account() or user_id != self._safe_current_user_id(account):
+            return
+        self._apply_remote_account_config(login, waka_id, prefs_spec)
+
+    def _ask_for_account(self, query: str, account: int | None = None) -> str:
+        if account is None:
+            return ask(self.config.bot, query)
+        try:
+            return ask(self.config.bot, query, account=account)
+        except TypeError as exc:
+            if "account" not in str(exc).lower() and "keyword" not in str(exc).lower():
+                raise
+            return ask(self.config.bot, query)
+
+    def _sync_account_profile(self, generation: int, account: int, user_id: int) -> None:
+        if not self._generation_ok(generation) or user_id <= 0:
+            return
+        try:
+            answer = self._ask_for_account(f"u - {_nonce()}", account)
+        except Exception as exc:
+            log_once(self, "account-profile", str(exc))
+            return
+        if not self._generation_ok(generation):
+            return
+        if account != self._current_account() or user_id != self._safe_current_user_id(account):
+            return
+        kind = parse_answer(answer)[0]
+        if kind == "none":
+            self.lookup.put(user_id, None)
+            self.waka_lookup.put(user_id, None)
+            self.prefs_lookup.put(user_id, None)
+            self.store.remember_binding(user_id, gh="", wk="", prefs="")
+            run_on_ui_thread(
+                lambda: self._apply_remote_account_config_if_current(
+                    generation,
+                    account,
+                    user_id,
+                    None,
+                    None,
+                    None,
+                )
+            )
+            return
+        info = parse_info(answer)
+        if kind != "info" or info is None:
+            return
+        login = clean_login(info[0]) or None
+        waka_id = clean_waka_id(info[1]) or None
+        prefs = info[2] or None
+        self.store.remember_binding(user_id, gh=login, wk=waka_id, prefs=prefs)
+        run_on_ui_thread(
+            lambda: self._apply_remote_account_config_if_current(
+                generation,
+                account,
+                user_id,
+                login,
+                waka_id,
+                prefs,
+            )
+        )
+
+    def prepare_account_switch(self, new_account: int) -> None:
+        if not self._alive or new_account == self._active_account or new_account == self._switch_prepared_for:
+            return
+        self._switch_prepared_for = new_account
+        self._save_account_profile()
+        self._cancel_prefs_sync(flush=True)
+
+    def handle_account_switch(self, account: int) -> None:
+        if not self._alive or account == self._active_account or account < 0:
+            return
+        self._stop_autorefresh()
+        with self._state_lock:
+            self.inflight.clear()
+            self.pending.clear()
+            self.info_inflight.clear()
+            self.lookup.clear()
+            self.waka_lookup.clear()
+            self.prefs_lookup.clear()
+            self._usernames.clear()
+            self._accounts.clear()
+        self._generation += 1
+        self._active_account = int(account)
+        self._active_user_id = self._safe_current_user_id(account)
+        self._switch_prepared_for = None
+        self._reset_visible_account_profile()
+        self._load_account_profile(self._active_user_id)
+        self.refresh_config()
+        self._apply_appearance()
+        self._rerender()
+        if self._active_user_id > 0:
+            generation = self._generation
+            threading.Thread(
+                target=self._sync_account_profile,
+                args=(generation, self._active_account, self._active_user_id),
+                daemon=True,
+            ).start()
+
+    def _current_user_id(self, account: int | None = None) -> int:
+        if account is None:
+            account = self._current_account()
+        try:
+            get_client = getattr(client_utils, "get_client", None)
+            if callable(get_client):
+                user_config = get_client(int(account)).get_user_config()
+            else:
+                get_cfg = getattr(client_utils, "get_user_config", None)
+                if not callable(get_cfg):
+                    return 0
+                try:
+                    user_config = get_cfg(int(account))
+                except TypeError:
+                    user_config = get_cfg()
+            if user_config is not None:
+                return int(user_config.getClientUserId() or 0)
         except Exception as exc:
             log_once(self, "self-uid", str(exc))
-        try:
-            cfg_cls = find_class("org.telegram.messenger.UserConfig")
-            if cfg_cls is not None:
-                user_config = cfg_cls.getInstance(int(getattr(cfg_cls, "selectedAccount", 0) or 0))
-                if user_config is not None:
-                    return int(user_config.getClientUserId() or 0)
-        except Exception as exc:
-            log_once(self, "self-uid-fallback", str(exc))
         return 0
 
     def _sync_existing_profile(self, generation: int) -> None:
         if not self._generation_ok(generation) or not self.config.tos_accepted:
             return
-        my_id = self._current_user_id()
+        account = self._active_account
+        if account is None:
+            account = self._current_account()
+        my_id = self._active_user_id or self._safe_current_user_id(account)
         found_login = ""
         found_waka = ""
         found_prefs = ""
         if my_id > 0:
             try:
-                answer = ask(self.config.bot, f"u - {_nonce()}")
+                answer = self._ask_for_account(f"u - {_nonce()}", account)
                 if parse_answer(answer)[0] == "info":
                     info = parse_info(answer)
                     if info is not None:
@@ -1587,7 +1931,12 @@ class GitHubHeatmapPlugin(BasePlugin):
                             found_prefs = info[2]
             except Exception as exc:
                 log_once(self, "tos-profile-check", str(exc))
-        if not self._generation_ok(generation) or (not found_login and not found_waka and not found_prefs):
+        if (
+            not self._generation_ok(generation)
+            or account != self._current_account()
+            or my_id != self._safe_current_user_id(account)
+            or (not found_login and not found_waka and not found_prefs)
+        ):
             return
         run_on_ui_thread(lambda: self._apply_synced_profile(my_id, found_login, found_waka, found_prefs, generation))
 
@@ -1616,6 +1965,7 @@ class GitHubHeatmapPlugin(BasePlugin):
             self._restore_own_prefs(prefs)
         else:
             self._rerender()
+        self._save_account_profile(my_id)
 
     def _present_tos(self, generation: int, attempt: int = 0) -> None:
         if not self._generation_ok(generation) or self.config.tos_accepted:
@@ -1629,6 +1979,7 @@ class GitHubHeatmapPlugin(BasePlugin):
         self._alive = False
         self._activated = False
         self._generation += 1
+        self._cancel_prefs_sync(flush=False)
         self._stop_autorefresh()
         with self._prefs_sync_lock:
             self._prefs_sync_seq += 1
@@ -1657,10 +2008,11 @@ class GitHubHeatmapPlugin(BasePlugin):
         return get_settings_list(self)
 
     def register_hooks(self) -> None:
+        register_account_switch(self)
         register_profile_heatmap(self)
         register_settings_header(self, __id__, __name__, __icon__, t("description"))
 
-    def handle_profile(self, activity: Any) -> None:
+    def handle_profile(self, activity: Any, account: int | None = None) -> None:
         if activity is None or not self._alive or not self.config.tos_accepted:
             return
         try:
@@ -1676,13 +2028,14 @@ class GitHubHeatmapPlugin(BasePlugin):
         if dialog_id <= 0:
             return
 
-        account: int | None = None
+        activity_account = account
         try:
-            account = int(activity.getCurrentAccount())
+            if activity_account is None:
+                activity_account = int(activity.getCurrentAccount())
         except Exception:
-            account = None
+            activity_account = None
 
-        user = self._dialog_user(activity, dialog_id, account)
+        user = self._dialog_user(activity, dialog_id, activity_account)
         if not is_user_profile(dialog_id, user):
             return
 
@@ -1691,8 +2044,8 @@ class GitHubHeatmapPlugin(BasePlugin):
             self._last_username = username
             self.last_dialog_id = dialog_id
             self._usernames[dialog_id] = username
-            self._accounts[dialog_id] = account
-        self._apply_profile(dialog_id, username, account=account, make_current=True)
+            self._accounts[dialog_id] = activity_account
+        self._apply_profile(dialog_id, username, account=activity_account, make_current=True)
 
     def _apply_profile(self, dialog_id: int, username: str, account: int | None = None, make_current: bool = True) -> None:
         if not self._alive:

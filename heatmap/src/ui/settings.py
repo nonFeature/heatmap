@@ -18,6 +18,7 @@ class Keys:
     waka_oauth_token = "waka_oauth_token"
     gh_palette = "gh_palette"
     wk_palette = "wk_palette"
+    account_profiles = "account_profiles_v1"
 
     page_bindings = "heatmap_bindings"
     page_appearance = "heatmap_appearance"
