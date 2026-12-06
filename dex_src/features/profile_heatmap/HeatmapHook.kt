@@ -1061,36 +1061,23 @@ object HeatmapHook {
         }
     }
 
-    /** Два цвета видимой музыкальной карточки: nowPlaying-карточка, иначе пилюля профиля. */
+    /** Два цвета видимой музыкальной карточки, собранные из её bitmap. */
     @JvmStatic
     @JvmOverloads
     fun musicCoverPalette(host: Any? = null): IntArray? {
         if (host == null) return null
-        // Берём то, что реально показано: карточка nowPlaying в списке, а не просто
-        // первый попавшийся nowPlayingCardData / сохранённая музыка.
         val card = ReflectionCache.getFieldValue(host, "nowPlayingCardData")
         val row = intField(host, "nowPlayingRow")
         if (card != null && row >= 0) {
-            val bg = intField(card, "backgroundColor")
-            var accent = intField(card, "accentColor")
-            if (bg != 0 || accent != 0) {
-                if (accent == 0) accent = bg
-                // Если обложка серая, Palette в карточке даёт серый accent.
-                // Ищем цветной пиксель в самой обложке, чтобы не получить серую кашу.
-                if (saturation(accent) < 0.18f) {
-                    val cover = ReflectionCache.getFieldValue(card, "coverBitmap") as? Bitmap
-                    val vivid = vividFromBitmap(cover)
-                    if (vivid != 0) accent = vivid
-                }
-                return intArrayOf(bg, accent)
-            }
+            val cover = ReflectionCache.getFieldValue(card, "coverBitmap") as? Bitmap
+            MusicPalette.fromBitmap(cover)?.let { return it }
         }
-        // Если карточки в списке нет (или она ещё без палитры), но видна
-        // музыкальная пилюля в шапке — берём её цвета.
+
+        // Шапка может уже быть видна до того, как строка карточки получила bind.
         val musicView = ReflectionCache.getFieldValue(host, "musicView")
         if (musicView != null && (musicView as? View)?.visibility == View.VISIBLE) {
-            val button = intField(musicView, "buttonColor")
-            if (button != 0) return intArrayOf(button, intField(musicView, "textColor"))
+            val cover = ReflectionCache.getFieldValue(musicView, "coverBitmap") as? Bitmap
+            MusicPalette.fromBitmap(cover)?.let { return it }
         }
         return null
     }
@@ -1116,32 +1103,6 @@ object HeatmapHook {
         return if (max == 0) 0f else (max - min).toFloat() / max
     }
 
-    /** Самый насыщенный цвет обложки: синие кроссовки важнее серого фона. */
-    private fun vividFromBitmap(bitmap: Bitmap?): Int {
-        if (bitmap == null || bitmap.width <= 0 || bitmap.height <= 0) return 0
-        val step = maxOf(1, maxOf(bitmap.width, bitmap.height) / 28)
-        var best = 0
-        var bestScore = 0f
-        var y = 0
-        while (y < bitmap.height) {
-            var x = 0
-            while (x < bitmap.width) {
-                val color = bitmap.getPixel(x, y)
-                val sat = saturation(color)
-                if (sat >= 0.24f) {
-                    val value = (maxOf((color shr 16) and 0xff, (color shr 8) and 0xff, color and 0xff)).toFloat() / 255f
-                    val score = sat * (0.20f + value * 0.80f)
-                    if (score > bestScore) {
-                        bestScore = score
-                        best = color
-                    }
-                }
-                x += step
-            }
-            y += step
-        }
-        return best
-    }
 
     @JvmStatic
     @JvmOverloads
