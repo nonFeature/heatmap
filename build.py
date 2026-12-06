@@ -15,7 +15,7 @@ if sys.platform == "win32":
 
 ROOT_DIR = Path(__file__).parent.resolve()
 DEX_SRC_DIR = ROOT_DIR / "dex_src"
-OUT_DEX = ROOT_DIR / "heatmap" / "res" / "dex" / "gh_heatmap.dex"
+OUT_DEX = ROOT_DIR / "heatmap" / "res" / "dex" / "heatmap.dex"
 INLINE_BOT_FILE = ROOT_DIR / "heatmap" / "src" / "utils" / "inline.py"
 PROD_BOT = "nonHeatbot"
 TEST_BOT = f"test{PROD_BOT}"
@@ -265,7 +265,7 @@ def compile_kotlin_to_dex(minify: bool) -> bool:
             "    public static void checkExpressionValueIsNotNull(java.lang.Object, java.lang.String);\n"
             "    public static void checkParameterIsNotNull(java.lang.Object, java.lang.String);\n"
             "}\n\n"
-            "-keep class non.feature.ghheatmap.** {\n"
+            "-keep class non.feature.heatmap.** {\n"
             "    *;\n"
             "}\n\n"
             "-keepclassmembers class * extends de.robv.android.xposed.XC_MethodHook {\n"

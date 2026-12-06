@@ -1469,7 +1469,7 @@ class GitHubHeatmapPlugin(BasePlugin):
                 if context_class is None or clip_class is None:
                     return
                 clipboard = context.getSystemService(context_class.CLIPBOARD_SERVICE)
-                clipboard.setPrimaryClip(clip_class.newPlainText("gh_heatmap", str(code)))
+                clipboard.setPrimaryClip(clip_class.newPlainText("heatmap", str(code)))
             except Exception as exc:
                 log_once(self, "copy-code", str(exc))
 

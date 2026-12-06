@@ -1,12 +1,12 @@
-package non.feature.ghheatmap.heatmap
+package non.feature.heatmap.profile
 
 import android.content.Context
 
 /**
  * Карточка GitHub: год контрибуций гридом, заголовок @login, справа — подпись со счётом.
- * Вся механика строки (раскладка, скролл, тема, анимации) — в HeatmapCardView.
+ * Вся механика строки (раскладка, скролл, тема, анимации) — в ContributionCardView.
  */
-class HeatmapRowView(context: Context) : HeatmapCardView(context) {
+class GithubRowView(context: Context) : ContributionCardView(context) {
 
     override val serviceIconName: String get() = "github"
     override val cardKind: String get() = "github"
@@ -41,7 +41,7 @@ class HeatmapRowView(context: Context) : HeatmapCardView(context) {
         this.cardViewMode = view
         this.cardNeedsDivider = needsDivider
 
-        titleFace = HeatmapHook.boldTypeface()
+        titleFace = ProfileCardsHook.boldTypeface()
         pendingColorRefresh = false
         val paletteUpdated = updateThemeColors()
         val animatedSwitch = updateHeightAnimationState(modeChanged)
@@ -70,8 +70,8 @@ class HeatmapRowView(context: Context) : HeatmapCardView(context) {
     override fun onCardClick() {
         val handle = login
         if (!handle.isNullOrEmpty()) {
-            val target = HeatmapHook.activityContextOf(host) ?: context
-            HeatmapHook.openGithub(target, handle)
+            val target = ProfileCardsHook.activityContextOf(host) ?: context
+            ProfileCardsHook.openGithub(target, handle)
         }
     }
 }

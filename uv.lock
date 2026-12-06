@@ -139,7 +139,7 @@ wheels = [
 ]
 
 [[package]]
-name = "gh-heatmap"
+name = "heatmap"
 version = "1.0.0"
 source = { virtual = "." }
 dependencies = [

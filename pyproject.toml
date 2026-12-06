@@ -1,5 +1,5 @@
 [project]
-name = "gh-heatmap"
+name = "heatmap"
 version = "1.0.0" # We are not using that
 description = "GitHub contribution heatmap inside the Telegram profile"
 requires-python = "==3.11.*"

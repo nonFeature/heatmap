@@ -25,7 +25,7 @@ class HeatmapStore:
         self._waka_data: dict[str, dict] = {}
         self._bindings: dict[str, dict] | None = None
         self._lock = threading.Lock()
-        self._dir = os.path.join(get_cache_dir(), "gh_heatmap")
+        self._dir = os.path.join(get_cache_dir(), "heatmap")
 
     def github_data(self, login: str) -> dict | None:
         with self._lock:

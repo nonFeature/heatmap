@@ -1,4 +1,4 @@
-package non.feature.ghheatmap.heatmap
+package non.feature.heatmap.profile
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -19,7 +19,7 @@ import java.util.ArrayList
 import java.util.Collections
 import java.util.HashMap
 import java.util.WeakHashMap
-import non.feature.ghheatmap.core.ReflectionCache
+import non.feature.heatmap.core.ReflectionCache
 
 /**
  * Adds two extra rows (the card + its own ShadowSectionCell) to ProfileActivity$ListAdapter
@@ -30,7 +30,7 @@ import non.feature.ghheatmap.core.ReflectionCache
  * needs its position argument rewritten. Heatmap data is keyed by dialog id, so two profiles
  * in the back stack never share a strip.
  */
-object HeatmapHook {
+object ProfileCardsHook {
 
     private const val ROW_TYPE = 200
     private const val SECTION_TYPE = 201
@@ -99,7 +99,7 @@ object HeatmapHook {
     private val attachedListListenerViews = Collections.newSetFromMap(WeakHashMap<ViewGroup, Boolean>())
     private var listenerAttachSession = 0L
     private var listenerAttachmentEnabled = false
-    private val hostViews = WeakHashMap<Any, MutableSet<WeakReference<HeatmapRowView>>>()
+    private val hostViews = WeakHashMap<Any, MutableSet<WeakReference<GithubRowView>>>()
     private val wakaHostViews = WeakHashMap<Any, MutableSet<WeakReference<WakatimeRowView>>>()
     private val scrollPositions = HashMap<String, Int>()
     private var rowFieldCache: List<Field>? = null
@@ -131,7 +131,7 @@ object HeatmapHook {
     ) {
         val id = dialogId.trim().toLongOrNull()
         if (id == null) {
-            HeatmapDebug.log("setHeatmap: bad dialogId '$dialogId'")
+            PluginLog.log("setHeatmap: bad dialogId '$dialogId'")
             return
         }
         val parsedCols = cols.trim().toIntOrNull() ?: 0
@@ -169,8 +169,8 @@ object HeatmapHook {
 
     @JvmStatic
     fun setViewMode(ghView: String, wkView: String) {
-        val nextGh = HeatmapCardView.normalizeViewMode(ghView)
-        val nextWk = HeatmapCardView.normalizeViewMode(wkView)
+        val nextGh = ContributionCardView.normalizeViewMode(ghView)
+        val nextWk = ContributionCardView.normalizeViewMode(wkView)
         if (defaultGhView == nextGh && defaultWkView == nextWk) return
         defaultGhView = nextGh
         defaultWkView = nextWk
@@ -271,8 +271,8 @@ object HeatmapHook {
         val next = ProfilePrefs(
             cardOrder = normalizeOrder(order),
             wakaDisplay = WakatimeRowView.normalizeDisplayMode(wakaDisplay),
-            ghView = HeatmapCardView.normalizeViewMode(ghView),
-            wkView = HeatmapCardView.normalizeViewMode(wkView),
+            ghView = ContributionCardView.normalizeViewMode(ghView),
+            wkView = ContributionCardView.normalizeViewMode(wkView),
             ghPalette = normalizePalette(ghPalette),
             wkPalette = normalizePalette(wkPalette),
         )
@@ -307,7 +307,7 @@ object HeatmapHook {
 
     private fun refreshLiveAppearance(targetDialogId: Long?) {
         val ghViews = synchronized(hostViews) {
-            val out = ArrayList<Pair<Long, HeatmapRowView>>()
+            val out = ArrayList<Pair<Long, GithubRowView>>()
             for ((host, set) in hostViews) {
                 val did = dialogIdOf(host)
                 if (targetDialogId != null && did != targetDialogId) continue
@@ -375,7 +375,7 @@ object HeatmapHook {
     ) {
         val id = dialogId.trim().toLongOrNull()
         if (id == null) {
-            HeatmapDebug.log("setWakatime: bad dialogId '$dialogId'")
+            PluginLog.log("setWakatime: bad dialogId '$dialogId'")
             return
         }
         val parsedCols = cols.trim().toIntOrNull() ?: 0
@@ -420,13 +420,13 @@ object HeatmapHook {
         lastEditDialogId = dialogIdOf(host)
         lastEditKind = kind
         // The framework child is proxyable in Python and has exactly this card's bounds for ItemOptions.
-        val proxySafeAnchor = (anchor as? HeatmapCardView)?.editAnchor
+        val proxySafeAnchor = (anchor as? ContributionCardView)?.editAnchor
         editAnchorRef = proxySafeAnchor?.let { WeakReference(it) }
         val listener = editListener ?: return
         try {
             listener.run()
         } catch (t: Throwable) {
-            HeatmapDebug.logOnce("edit-err", "requestEdit: ${t.javaClass.simpleName}: ${t.message}")
+            PluginLog.logOnce("edit-err", "requestEdit: ${t.javaClass.simpleName}: ${t.message}")
         }
     }
 
@@ -451,7 +451,7 @@ object HeatmapHook {
             pendingListListenerAttaches.clear()
             attachedListListenerViews.clear()
         }
-        HeatmapDebug.init(cl)
+        PluginLog.init(cl)
         classLoader = cl
         themeClass = ReflectionCache.findClass("org.telegram.ui.ActionBar.Theme", cl)
         resourcesProviderClass = ReflectionCache.findClass("org.telegram.ui.ActionBar.Theme\$ResourcesProvider", cl)
@@ -459,7 +459,7 @@ object HeatmapHook {
 
         val adapterClass = ReflectionCache.findClass("$PROFILE_ACTIVITY\$ListAdapter", cl)
         if (adapterClass == null) {
-            HeatmapDebug.log("init FAILED: ListAdapter not found")
+            PluginLog.log("init FAILED: ListAdapter not found")
             return
         }
         holderCtor = try {
@@ -467,7 +467,7 @@ object HeatmapHook {
                 ?.getDeclaredConstructor(View::class.java)
                 ?.apply { isAccessible = true }
         } catch (t: Throwable) {
-            HeatmapDebug.log("holder ctor FAILED: ${t.javaClass.simpleName}: ${t.message}")
+            PluginLog.log("holder ctor FAILED: ${t.javaClass.simpleName}: ${t.message}")
             null
         }
 
@@ -475,7 +475,7 @@ object HeatmapHook {
         sectionCtor = try {
             shadowClass?.getDeclaredConstructor(Context::class.java)?.apply { isAccessible = true }
         } catch (t: Throwable) {
-            HeatmapDebug.log("section ctor FAILED: ${t.javaClass.simpleName}: ${t.message}")
+            PluginLog.log("section ctor FAILED: ${t.javaClass.simpleName}: ${t.message}")
             null
         }
         sectionProviderCtor = resourcesProviderClass?.let { rpClass ->
@@ -508,7 +508,7 @@ object HeatmapHook {
                 }
             }, unhooks)
         } else {
-            HeatmapDebug.log("init: ProfileActivity not found, own slot disabled")
+            PluginLog.log("init: ProfileActivity not found, own slot disabled")
         }
 
         val diffUtil = ReflectionCache.findClass("androidx.recyclerview.widget.DiffUtil", cl)
@@ -519,7 +519,7 @@ object HeatmapHook {
                 }
             }, unhooks)
         } else {
-            HeatmapDebug.log("init: DiffUtil not found, row will not ride the diff animation")
+            PluginLog.log("init: DiffUtil not found, row will not ride the diff animation")
         }
 
         bound += hook(adapterClass, "getItemCount", object : XC_MethodHook() {
@@ -527,7 +527,7 @@ object HeatmapHook {
                 try {
                     trackAdapter(param.thisObject)
                 } catch (t: Throwable) {
-                    HeatmapDebug.logOnce("count-err", "getItemCount: ${t.javaClass.simpleName}: ${t.message}")
+                    PluginLog.logOnce("count-err", "getItemCount: ${t.javaClass.simpleName}: ${t.message}")
                 }
             }
         }, unhooks)
@@ -550,7 +550,7 @@ object HeatmapHook {
                         param.result = SECTION_TYPE
                     }
                 } catch (t: Throwable) {
-                    HeatmapDebug.logOnce("type-err", "getItemViewType: ${t.javaClass.simpleName}: ${t.message}")
+                    PluginLog.logOnce("type-err", "getItemViewType: ${t.javaClass.simpleName}: ${t.message}")
                 }
             }
         }, unhooks)
@@ -601,11 +601,11 @@ object HeatmapHook {
                         param.result = ctor.newInstance(wakaView)
                         return
                     }
-                    val row = HeatmapRowView(ctx)
+                    val row = GithubRowView(ctx)
                     registerHostView(outer, row)
                     param.result = ctor.newInstance(row)
                 } catch (t: Throwable) {
-                    HeatmapDebug.logOnce("create-err", "onCreateViewHolder: ${t.javaClass.simpleName}: ${t.message}")
+                    PluginLog.logOnce("create-err", "onCreateViewHolder: ${t.javaClass.simpleName}: ${t.message}")
                 }
             }
         }, unhooks)
@@ -636,7 +636,7 @@ object HeatmapHook {
                             registerWakaHostView(outer, itemView)
                             bindWakaView(itemView, dialogId, outer)
                         } else {
-                            HeatmapDebug.logOnce("bind-miss-waka", "bind holder=${holder?.javaClass?.simpleName} is not WakatimeRowView")
+                            PluginLog.logOnce("bind-miss-waka", "bind holder=${holder?.javaClass?.simpleName} is not WakatimeRowView")
                             scheduleRebuild(dialogId)
                         }
                         param.result = null
@@ -645,18 +645,18 @@ object HeatmapHook {
                     if (position == at) {
                         val dialogId = dialogIdOf(outer)
                         val holder = param.args[0]
-                        val itemView = ReflectionCache.getFieldValue(holder, "itemView") as? HeatmapRowView
+                        val itemView = ReflectionCache.getFieldValue(holder, "itemView") as? GithubRowView
                         if (itemView != null) {
                             registerHostView(outer, itemView)
                             bindView(itemView, dialogId, outer)
                         } else {
-                            HeatmapDebug.logOnce("bind-miss", "bind holder=${holder?.javaClass?.simpleName} is not HeatmapRowView")
+                            PluginLog.logOnce("bind-miss", "bind holder=${holder?.javaClass?.simpleName} is not GithubRowView")
                             scheduleRebuild(dialogId)
                         }
                         param.result = null
                     }
                 } catch (t: Throwable) {
-                    HeatmapDebug.logOnce("bind-err", "onBindViewHolder: ${t.javaClass.simpleName}: ${t.message}")
+                    PluginLog.logOnce("bind-err", "onBindViewHolder: ${t.javaClass.simpleName}: ${t.message}")
                 }
             }
         }, unhooks)
@@ -682,7 +682,7 @@ object HeatmapHook {
             localUnhooks.clear()
         }
         val allViews = synchronized(hostViews) {
-            val out = ArrayList<HeatmapRowView>()
+            val out = ArrayList<GithubRowView>()
             for (set in hostViews.values) {
                 for (ref in set) {
                     ref.get()?.let { out.add(it) }
@@ -748,21 +748,21 @@ object HeatmapHook {
                 }
             } catch (_: Throwable) {}
         }
-        HeatmapDebug.clear()
+        PluginLog.clear()
     }
 
     private fun hook(clazz: Class<*>, methodName: String, hook: XC_MethodHook, unhooks: MutableList<XC_MethodHook.Unhook>): Int {
         return try {
             val result = XposedBridge.hookAllMethods(clazz, methodName, hook)
             if (result == null) {
-                HeatmapDebug.log("hook $methodName -> 0")
+                PluginLog.log("hook $methodName -> 0")
                 0
             } else {
                 synchronized(unhooks) { unhooks.addAll(result) }
                 result.size
             }
         } catch (t: Throwable) {
-            HeatmapDebug.log("hook $methodName FAILED: ${t.javaClass.simpleName}: ${t.message}")
+            PluginLog.log("hook $methodName FAILED: ${t.javaClass.simpleName}: ${t.message}")
             0
         }
     }
@@ -819,7 +819,7 @@ object HeatmapHook {
                     val view = param.args.getOrNull(0) ?: return
                     val isLong = (param.method as? Method)?.returnType == Boolean::class.javaPrimitiveType
                     when (view) {
-                        is HeatmapCardView -> {
+                        is ContributionCardView -> {
                             if (isLong) {
                                 param.result = view.onCardLongClick()
                             } else {
@@ -847,7 +847,7 @@ object HeatmapHook {
         return ReflectionCache.getFieldValue(adapter, "mContext") as? Context
     }
 
-    private fun registerHostView(host: Any?, view: HeatmapRowView) {
+    private fun registerHostView(host: Any?, view: GithubRowView) {
         if (host == null) return
         synchronized(hostViews) {
             val set = hostViews.getOrPut(host) { HashSet() }
@@ -867,7 +867,7 @@ object HeatmapHook {
         refreshWakaHostColors(host)
         val views = synchronized(hostViews) {
             val set = hostViews[host] ?: return
-            val out = ArrayList<HeatmapRowView>(set.size)
+            val out = ArrayList<GithubRowView>(set.size)
             val iter = set.iterator()
             while (iter.hasNext()) {
                 val v = iter.next().get()
@@ -883,7 +883,7 @@ object HeatmapHook {
             try {
                 v.refreshThemeColors()
             } catch (t: Throwable) {
-                HeatmapDebug.logOnce("color-refresh-err", "refreshThemeColors: ${t.javaClass.simpleName}")
+                PluginLog.logOnce("color-refresh-err", "refreshThemeColors: ${t.javaClass.simpleName}")
             }
         }
     }
@@ -898,7 +898,7 @@ object HeatmapHook {
         synchronized(prevSectionIndex) { prevSectionIndex.remove(host) }
         val views = synchronized(hostViews) {
             val set = hostViews.remove(host) ?: return
-            val out = ArrayList<HeatmapRowView>(set.size)
+            val out = ArrayList<GithubRowView>(set.size)
             for (ref in set) {
                 ref.get()?.let { out.add(it) }
             }
@@ -945,7 +945,7 @@ object HeatmapHook {
         }
     }
 
-    private fun bindView(view: HeatmapRowView, dialogId: Long, host: Any?) {
+    private fun bindView(view: GithubRowView, dialogId: Long, host: Any?) {
         val data = synchronized(rows) { rows[dialogId] }
         val ghView = effectiveGhView(dialogId)
         val divider = ghNeedsDivider(dialogId)
@@ -1006,7 +1006,7 @@ object HeatmapHook {
             try {
                 v.refreshThemeColors()
             } catch (t: Throwable) {
-                HeatmapDebug.logOnce("waka-color-err", "refreshThemeColors: ${t.javaClass.simpleName}")
+                PluginLog.logOnce("waka-color-err", "refreshThemeColors: ${t.javaClass.simpleName}")
             }
         }
     }
@@ -1029,7 +1029,7 @@ object HeatmapHook {
             val getColor = ReflectionCache.getMethod(theme, "getColor", Int::class.javaPrimitiveType!!) ?: return 0
             getColor.invoke(null, key) as? Int ?: 0
         } catch (t: Throwable) {
-            HeatmapDebug.logOnce("color-$name", "themeColor $name: ${t.javaClass.simpleName}")
+            PluginLog.logOnce("color-$name", "themeColor $name: ${t.javaClass.simpleName}")
             0
         }
     }
@@ -1056,7 +1056,7 @@ object HeatmapHook {
                 result
             }
         } catch (t: Throwable) {
-            HeatmapDebug.logOnce("profile-accent", "profileAccent: ${t.javaClass.simpleName}")
+            PluginLog.logOnce("profile-accent", "profileAccent: ${t.javaClass.simpleName}")
             0
         }
     }
@@ -1129,7 +1129,7 @@ object HeatmapHook {
         return try {
             ReflectionCache.getMethod(androidUtilities, "bold")?.invoke(null) as? Typeface
         } catch (t: Throwable) {
-            HeatmapDebug.logOnce("bold-face", "bold(): ${t.javaClass.simpleName}")
+            PluginLog.logOnce("bold-face", "bold(): ${t.javaClass.simpleName}")
             null
         }
     }
@@ -1191,7 +1191,7 @@ object HeatmapHook {
         val loader = classLoader ?: context.classLoader
         val browser = ReflectionCache.findClass("org.telegram.messenger.browser.Browser", loader)
         if (browser == null) {
-            HeatmapDebug.logOnce("browser-miss", "org.telegram.messenger.browser.Browser not found")
+            PluginLog.logOnce("browser-miss", "org.telegram.messenger.browser.Browser not found")
             return
         }
         val progressClass = ReflectionCache.findClass("org.telegram.messenger.browser.Browser\$Progress", loader)
@@ -1227,7 +1227,7 @@ object HeatmapHook {
 
         // 3) plain two-arg overload
         if (tryVoid(browser, "openUrl", arrayOf<Class<*>>(Context::class.java, String::class.java), arrayOf<Any?>(context, url))) return
-        HeatmapDebug.logOnce("browser-miss", "no Browser in-app/openUrl overload resolved")
+        PluginLog.logOnce("browser-miss", "no Browser in-app/openUrl overload resolved")
     }
 
     private fun tryBoolean(clazz: Class<*>, name: String, types: Array<Class<*>>, args: Array<Any?>): Boolean? {
@@ -1235,7 +1235,7 @@ object HeatmapHook {
         return try {
             method.invoke(null, *args) as? Boolean
         } catch (t: Throwable) {
-            HeatmapDebug.logOnce("browser-$name-${types.size}", "$name: ${t.javaClass.simpleName}: ${t.message}")
+            PluginLog.logOnce("browser-$name-${types.size}", "$name: ${t.javaClass.simpleName}: ${t.message}")
             null
         }
     }
@@ -1246,7 +1246,7 @@ object HeatmapHook {
             method.invoke(null, *args)
             true
         } catch (t: Throwable) {
-            HeatmapDebug.logOnce("browser-$name-${types.size}", "$name: ${t.javaClass.simpleName}: ${t.message}")
+            PluginLog.logOnce("browser-$name-${types.size}", "$name: ${t.javaClass.simpleName}: ${t.message}")
             false
         }
     }
@@ -1302,12 +1302,12 @@ object HeatmapHook {
                             }
                         }
                     } catch (t: Throwable) {
-                        HeatmapDebug.logOnce("notify-err", "notify: ${t.javaClass.simpleName}: ${t.message}")
+                        PluginLog.logOnce("notify-err", "notify: ${t.javaClass.simpleName}: ${t.message}")
                     }
                 }
             })
         } catch (t: Throwable) {
-            HeatmapDebug.logOnce("notify-post-err", "post notify: ${t.javaClass.simpleName}: ${t.message}")
+            PluginLog.logOnce("notify-post-err", "post notify: ${t.javaClass.simpleName}: ${t.message}")
         }
     }
 
@@ -1321,7 +1321,7 @@ object HeatmapHook {
         try {
             Handler(Looper.getMainLooper()).postDelayed(Runnable { notifyAdapter(targetDialogId) }, 60L)
         } catch (t: Throwable) {
-            HeatmapDebug.logOnce("rebuild-err", "scheduleRebuild: ${t.javaClass.simpleName}: ${t.message}")
+            PluginLog.logOnce("rebuild-err", "scheduleRebuild: ${t.javaClass.simpleName}: ${t.message}")
         }
     }
 
@@ -1354,7 +1354,7 @@ object HeatmapHook {
                 if (oldSectionIndex >= 0) oldMap.put(oldSectionIndex, SECTION_ITEM_ID)
             }
         } catch (t: Throwable) {
-            HeatmapDebug.logOnce("diff-err", "tagOwnItem: ${t.javaClass.simpleName}: ${t.message}")
+            PluginLog.logOnce("diff-err", "tagOwnItem: ${t.javaClass.simpleName}: ${t.message}")
         }
     }
 
@@ -1418,7 +1418,7 @@ object HeatmapHook {
             method.invoke(activity, false)
             true
         } catch (t: Throwable) {
-            HeatmapDebug.logOnce("update-anim-err", "updateListAnimated: ${t.javaClass.simpleName}: ${t.message}")
+            PluginLog.logOnce("update-anim-err", "updateListAnimated: ${t.javaClass.simpleName}: ${t.message}")
             false
         }
     }
@@ -1482,7 +1482,7 @@ object HeatmapHook {
             synchronized(prevWakaIndex) { prevWakaIndex[activity] = previousWaka }
             synchronized(prevSectionIndex) { prevSectionIndex[activity] = previousSection }
         } catch (t: Throwable) {
-            HeatmapDebug.logOnce("ownslot-err", "applyOwnSlot: ${t.javaClass.simpleName}: ${t.message}")
+            PluginLog.logOnce("ownslot-err", "applyOwnSlot: ${t.javaClass.simpleName}: ${t.message}")
         }
     }
 
@@ -1563,13 +1563,13 @@ object HeatmapHook {
         return try {
             val method = getDialogIdMethod ?: ReflectionCache.getMethod(outer.javaClass, "getDialogId")?.also { getDialogIdMethod = it }
             if (method == null) {
-                HeatmapDebug.logOnce("dialogid-miss", "getDialogId not found")
+                PluginLog.logOnce("dialogid-miss", "getDialogId not found")
                 0L
             } else {
                 (method.invoke(outer) as? Long) ?: 0L
             }
         } catch (t: Throwable) {
-            HeatmapDebug.logOnce("dialogid-err", "getDialogId: ${t.javaClass.simpleName}: ${t.message}")
+            PluginLog.logOnce("dialogid-err", "getDialogId: ${t.javaClass.simpleName}: ${t.message}")
             0L
         }
     }
@@ -1581,7 +1581,7 @@ object HeatmapHook {
             return try {
                 cached.get(adapter)
             } catch (t: Throwable) {
-                HeatmapDebug.logOnce("outer-err", "outer field: ${t.javaClass.simpleName}: ${t.message}")
+                PluginLog.logOnce("outer-err", "outer field: ${t.javaClass.simpleName}: ${t.message}")
                 null
             }
         }
@@ -1606,13 +1606,13 @@ object HeatmapHook {
         }
         outerField = resolved
         if (resolved == null) {
-            HeatmapDebug.logOnce("outer-miss", "outer ProfileActivity field not found on ${adapter.javaClass.name}")
+            PluginLog.logOnce("outer-miss", "outer ProfileActivity field not found on ${adapter.javaClass.name}")
             return null
         }
         return try {
             resolved.get(adapter)
         } catch (t: Throwable) {
-            HeatmapDebug.logOnce("outer-get-err", "outer get: ${t.javaClass.simpleName}: ${t.message}")
+            PluginLog.logOnce("outer-get-err", "outer get: ${t.javaClass.simpleName}: ${t.message}")
             null
         }
     }
@@ -1620,8 +1620,8 @@ object HeatmapHook {
 }
 
 /** Thin adapter over the client's own logger (FileLog), falling back to android.util.Log. */
-internal object HeatmapDebug {
-    private const val TAG = "gh_heatmap"
+internal object PluginLog {
+    private const val TAG = "heatmap"
     private val counters = HashMap<String, Int>()
     private val onceKeys = HashMap<String, Boolean>()
 

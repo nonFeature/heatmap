@@ -1,4 +1,4 @@
-package non.feature.ghheatmap.heatmap
+package non.feature.heatmap.profile
 
 import android.content.Context
 import android.graphics.Canvas
@@ -17,7 +17,7 @@ import kotlin.math.roundToInt
  *  - "heatmap": только календарная хитмапа (с фолбэком на статистику, если дни закрыты);
  *  - "stats": только текстовая статистика и языки.
  */
-class WakatimeRowView(context: Context) : HeatmapCardView(context) {
+class WakatimeRowView(context: Context) : ContributionCardView(context) {
 
     override val serviceIconName: String get() = "wakatime"
     override val cardKind: String get() = "wakatime"
@@ -87,7 +87,7 @@ class WakatimeRowView(context: Context) : HeatmapCardView(context) {
         this.displayMode = normalizedDisplay
         this.cardNeedsDivider = needsDivider
 
-        titleFace = HeatmapHook.boldTypeface()
+        titleFace = ProfileCardsHook.boldTypeface()
         pendingColorRefresh = false
         val paletteUpdated = updateThemeColors()
         updateHeightAnimationState(modeChanged)
@@ -146,7 +146,7 @@ class WakatimeRowView(context: Context) : HeatmapCardView(context) {
     override fun onThemePaintsUpdated() {
         totalPaint.color = if (titleColor != 0) titleColor else Color.BLACK
         bodyPaint.color = secondaryOrGray()
-        dividerColor = HeatmapHook.themeColor("key_divider", host)
+        dividerColor = ProfileCardsHook.themeColor("key_divider", host)
     }
 
     override fun releaseResources() {
@@ -269,8 +269,8 @@ class WakatimeRowView(context: Context) : HeatmapCardView(context) {
             raw != null && raw.startsWith("@") && raw.length > 1 -> raw.substring(1)
             else -> wakaId.takeIf { it.isNotEmpty() } ?: return
         }
-        val target = HeatmapHook.activityContextOf(host) ?: context
-        HeatmapHook.openUrl(target, "https://wakatime.com/@$handle")
+        val target = ProfileCardsHook.activityContextOf(host) ?: context
+        ProfileCardsHook.openUrl(target, "https://wakatime.com/@$handle")
     }
 
     companion object {

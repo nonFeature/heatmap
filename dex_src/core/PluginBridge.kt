@@ -1,9 +1,9 @@
-package non.feature.ghheatmap.core
+package non.feature.heatmap.core
 
-object HeatmapBridge {
-    private const val ACTIVE_UNLOAD_PROP = "non.feature.ghheatmap.unload"
+object PluginBridge {
+    private const val ACTIVE_UNLOAD_PROP = "non.feature.heatmap.unload"
 
-    @Volatile private var core: HeatmapCore? = null
+    @Volatile private var core: PluginSession? = null
 
     @JvmStatic
     @Synchronized
@@ -15,7 +15,7 @@ object HeatmapBridge {
             core?.unload()
         } catch (_: Throwable) {}
         core = null
-        val newCore = HeatmapCore()
+        val newCore = PluginSession()
         try {
             newCore.load(cl)
             core = newCore
@@ -113,7 +113,7 @@ object HeatmapBridge {
         core?.clearProfilePrefs(dialogId)
     }
 
-    /** Обратный канал: Python передаёт java.lang.Runnable, который HeatmapHook дёргает по зажатию. */
+    /** Обратный канал: Python передаёт java.lang.Runnable, который ProfileCardsHook дёргает по зажатию. */
     @JvmStatic
     fun setEditListener(listener: Runnable?) {
         core?.setEditListener(listener)

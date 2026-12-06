@@ -1,4 +1,4 @@
-package non.feature.ghheatmap.core
+package non.feature.heatmap.core
 
 import java.lang.reflect.Field
 import java.lang.reflect.Method

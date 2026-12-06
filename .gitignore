@@ -22,5 +22,8 @@ heatmap/res/dex/*.dex
 .pytest_cache/
 .ty/
 
+# Local-only tests (kept on disk, not in the repo)
+/tests/
+
 # Secrets
 .env

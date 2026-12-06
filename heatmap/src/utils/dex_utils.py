@@ -13,8 +13,8 @@ CARD_ORDERS = ("github_first", "wakatime_first")
 WAKA_DISPLAY_MODES = ("both", "heatmap", "stats")
 PALETTES = ("theme", "mono", "service", "music", "profile")
 
-ENTRY_CLASS = "non.feature.ghheatmap.core.HeatmapBridge"
-DEX_ASSET_CANDIDATES = ("dex/gh_heatmap.dex", "gh_heatmap.dex")
+ENTRY_CLASS = "non.feature.heatmap.core.PluginBridge"
+DEX_ASSET_CANDIDATES = ("dex/heatmap.dex", "heatmap.dex")
 
 
 def _module_dir() -> str:
@@ -161,7 +161,7 @@ class NativeBridge:
 
         try:
             base = os.path.normpath(os.path.join(_module_dir(), "..", ".."))
-            for rel in ("res/dex/gh_heatmap.dex", "res/gh_heatmap.dex"):
+            for rel in ("res/dex/heatmap.dex", "res/heatmap.dex"):
                 cand = os.path.join(base, rel)
                 if os.path.exists(cand) and os.path.getsize(cand) > 112:
                     with open(cand, "rb") as handle:
@@ -181,7 +181,7 @@ class NativeBridge:
 
         dex_bytes = self._load_dex_bytes()
         if not dex_bytes:
-            self._log("DEX asset missing (res/dex/gh_heatmap.dex)")
+            self._log("DEX asset missing (res/dex/heatmap.dex)")
             return
 
         try:

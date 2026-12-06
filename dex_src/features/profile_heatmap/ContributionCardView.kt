@@ -1,4 +1,4 @@
-package non.feature.ghheatmap.heatmap
+package non.feature.heatmap.profile
 
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
@@ -45,7 +45,7 @@ private const val ROWS = 7
  * fixed cells + horizontal scroll), full (wide screens: cells fill the row, no scrolling).
  * `auto` picks full when the year fits at a readable size, large otherwise.
  */
-abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
+abstract class ContributionCardView(context: Context) : FrameLayout(context) {
 
     private enum class Layout { COMPACT, LARGE, FULL }
 
@@ -82,8 +82,8 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
     private val weekdayNames = DateFormatSymbols(Locale.getDefault()).shortWeekdays
     private val weekdayWidth = computeWeekdayWidth()
 
-    protected val strip: HeatmapStripView
-    protected val scroll: HeatmapScrollContainer
+    protected val strip: ContributionGridView
+    protected val scroll: ContributionScrollView
     /** Framework-only child for ItemOptions: Python can proxy it unlike this DEX-defined card. */
     internal val editAnchor: FrameLayout
 
@@ -147,8 +147,8 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
 
     init {
         setWillNotDraw(false)
-        strip = HeatmapStripView(context, labelSize)
-        scroll = HeatmapScrollContainer(context, strip)
+        strip = ContributionGridView(context, labelSize)
+        scroll = ContributionScrollView(context, strip)
         editAnchor = FrameLayout(context).apply {
             isClickable = false
             isFocusable = false
@@ -228,10 +228,10 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
         layoutAnimationActive = false
         layoutAnchorRight = false
         pendingRightAfterModeChange = false
-        pendingScrollRestore = if (hostChanged || initialContent) HeatmapHook.restoredScrollPosition(newHost, kind) else null
+        pendingScrollRestore = if (hostChanged || initialContent) ProfileCardsHook.restoredScrollPosition(newHost, kind) else null
         scroll.onPositionChanged = { position ->
             if (!suppressScrollSave) {
-                HeatmapHook.rememberScrollPosition(scrollHost, scrollKind, position)
+                ProfileCardsHook.rememberScrollPosition(scrollHost, scrollKind, position)
             }
         }
         if (pendingScrollRestore != null) {
@@ -300,11 +300,11 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
         val prevBottomDivider = bottomDividerColor
         val prevPalette = palette
 
-        cardBgColor = HeatmapHook.themeColor("key_windowBackgroundWhite", host)
-        titleColor = HeatmapHook.primaryTextColor(host)
-        secondaryColor = HeatmapHook.secondaryTextColor(host)
-        showLineDivider = HeatmapHook.isLineDividerStyle()
-        bottomDividerColor = if (showLineDivider) HeatmapHook.dividerLineColor(host) else 0
+        cardBgColor = ProfileCardsHook.themeColor("key_windowBackgroundWhite", host)
+        titleColor = ProfileCardsHook.primaryTextColor(host)
+        secondaryColor = ProfileCardsHook.secondaryTextColor(host)
+        showLineDivider = ProfileCardsHook.isLineDividerStyle()
+        bottomDividerColor = if (showLineDivider) ProfileCardsHook.dividerLineColor(host) else 0
         scroll.setMonthFadeColor(cardBgColor)
 
         val resolved = resolveThemePalette(host, paletteSpec)
@@ -602,7 +602,7 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
             suppressScrollSave = true
             scroll.scrollTo(maxScroll, 0)
             suppressScrollSave = false
-            if (saveFinal) HeatmapHook.rememberScrollPosition(scrollHost, scrollKind, maxScroll)
+            if (saveFinal) ProfileCardsHook.rememberScrollPosition(scrollHost, scrollKind, maxScroll)
         } else if (restored != null) {
             pendingScrollRestore = null
             suppressScrollSave = true
@@ -734,7 +734,7 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
 
     /** Иконка сервиса слева от заголовка, тонируется в цвет текста. Возвращает занятую ширину. */
     private fun drawServiceIcon(canvas: Canvas, baseline: Float, paint: TextPaint): Float {
-        val bmp = HeatmapHook.serviceIcon(serviceIconName) ?: return 0f
+        val bmp = ProfileCardsHook.serviceIcon(serviceIconName) ?: return 0f
         val size = paint.textSize * 1.05f
         val mid = baseline + (paint.ascent() + paint.descent()) / 2f
         iconRect.set(padX, mid - size / 2f, padX + size, mid + size / 2f)
@@ -763,7 +763,7 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
 
     internal fun onCardLongClick(): Boolean {
         scroll.cancelTouch()
-        HeatmapHook.requestEdit(this, host, cardKind)
+        ProfileCardsHook.requestEdit(this, host, cardKind)
         return true
     }
 
@@ -806,14 +806,14 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
             return try {
                 resolveThemePaletteInternal(host, fallbackSpec)
             } catch (t: Throwable) {
-                HeatmapDebug.logOnce("palette-resolve", "palette '${fallbackSpec ?: ""}': ${t.javaClass.simpleName}")
+                PluginLog.logOnce("palette-resolve", "palette '${fallbackSpec ?: ""}': ${t.javaClass.simpleName}")
                 if (fallbackSpec?.trim()?.lowercase() == "theme") {
                     DEFAULT_DARK.copyOf()
                 } else {
                     try {
                         resolveThemePaletteInternal(host, "theme")
                     } catch (fallback: Throwable) {
-                        HeatmapDebug.logOnce("palette-theme-fallback", "theme palette: ${fallback.javaClass.simpleName}")
+                        PluginLog.logOnce("palette-theme-fallback", "theme palette: ${fallback.javaClass.simpleName}")
                         DEFAULT_DARK.copyOf()
                     }
                 }
@@ -825,16 +825,16 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
             val spec = rawSpec.lowercase()
             // Старый формат — готовые пять цветов.
             if (spec.startsWith("#")) return parsePalette(rawSpec)
-            val bgRaw = HeatmapHook.themeColor("key_windowBackgroundWhite", host)
-            val fgRaw = HeatmapHook.themeColor("key_windowBackgroundWhiteBlackText", host)
-            val themeAccentRaw = HeatmapHook.themeColor("key_featuredStickers_addButton", host)
+            val bgRaw = ProfileCardsHook.themeColor("key_windowBackgroundWhite", host)
+            val fgRaw = ProfileCardsHook.themeColor("key_windowBackgroundWhiteBlackText", host)
+            val themeAccentRaw = ProfileCardsHook.themeColor("key_featuredStickers_addButton", host)
             if (bgRaw == 0 || fgRaw == 0) {
                 if (spec != "theme") return resolveThemePaletteInternal(host, "theme")
                 return DEFAULT_DARK.copyOf()
             }
             // В дебажном Profile color design весь профиль залит peer-цветом;
             // цветные клетки сливаются, поэтому принудительно держим монохром.
-            if (HeatmapHook.isDebugProfileColors(host)) {
+            if (ProfileCardsHook.isDebugProfileColors(host)) {
                 val bg = Color.rgb(Color.red(bgRaw), Color.green(bgRaw), Color.blue(bgRaw))
                 val fg = compositeOver(fgRaw, bg)
                 return IntArray(6) { idx -> mixRgb(bg, fg, if (idx == 0) 0.08f else idx / 5f) }
@@ -850,7 +850,7 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
                 return IntArray(6) { idx -> mixRgb(bg, fg, if (idx == 0) 0.08f else idx / 5f) }
             }
             if (spec == "music") {
-                val colors = HeatmapHook.musicCoverPalette(host)
+                val colors = ProfileCardsHook.musicCoverPalette(host)
                 if (colors != null) {
                     val bg = Color.rgb(Color.red(bgRaw), Color.green(bgRaw), Color.blue(bgRaw))
                     val fg = compositeOver(fgRaw, bg)
@@ -859,7 +859,7 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
             }
             val accentRaw = when {
                 spec.startsWith("service:") -> serviceAccent(spec.removePrefix("service:"))
-                spec == "profile" -> HeatmapHook.profileAccent(host).takeIf { it != 0 } ?: themeAccentRaw
+                spec == "profile" -> ProfileCardsHook.profileAccent(host).takeIf { it != 0 } ?: themeAccentRaw
                 else -> themeAccentRaw
             }
             if (accentRaw == 0) {
@@ -1013,7 +1013,7 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
             if (spec.isNullOrEmpty()) return DEFAULT_DARK
             val parts = spec.split(",")
             if (parts.size < 5) {
-                HeatmapDebug.logOnce("palette-short", "palette too short: '$spec'")
+                PluginLog.logOnce("palette-short", "palette too short: '$spec'")
                 return DEFAULT_DARK
             }
             val result = IntArray(parts.size)
@@ -1021,7 +1021,7 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
                 result[i] = try {
                     Color.parseColor(parts[i].trim())
                 } catch (t: Throwable) {
-                    HeatmapDebug.logOnce("palette-bad", "palette parse '${parts[i]}': ${t.javaClass.simpleName}")
+                    PluginLog.logOnce("palette-bad", "palette parse '${parts[i]}': ${t.javaClass.simpleName}")
                     Color.GRAY
                 }
             }
@@ -1035,9 +1035,9 @@ abstract class HeatmapCardView(context: Context) : FrameLayout(context) {
  * columns plus a tiny fade on the month header strip, without touching inner RenderNodes.
  * Taps and long-presses stay owned by RecyclerListView.
  */
-class HeatmapScrollContainer(
+class ContributionScrollView(
     context: Context,
-    private val strip: HeatmapStripView,
+    private val strip: ContributionGridView,
 ) : HorizontalScrollView(context) {
 
     private val density = context.resources.displayMetrics.density
@@ -1264,7 +1264,7 @@ class HeatmapScrollContainer(
  * Inner columns draw flat once and stay cached; only the 1–2 columns actively crossing the
  * left/right viewport edges invalidate and fold open/shut like SelectAnimatedEmojiDialog's blinds.
  */
-class HeatmapStripView(
+class ContributionGridView(
     context: Context,
     labelSize: Float,
 ) : ViewGroup(context) {

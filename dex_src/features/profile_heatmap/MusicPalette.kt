@@ -1,4 +1,4 @@
-package non.feature.ghheatmap.heatmap
+package non.feature.heatmap.profile
 
 import android.graphics.Bitmap
 import android.graphics.Color

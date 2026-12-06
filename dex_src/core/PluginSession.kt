@@ -1,24 +1,24 @@
-package non.feature.ghheatmap.core
+package non.feature.heatmap.core
 
 import de.robv.android.xposed.XC_MethodHook
 import java.util.ArrayList
-import non.feature.ghheatmap.heatmap.HeatmapDebug
-import non.feature.ghheatmap.heatmap.HeatmapHook
+import non.feature.heatmap.profile.PluginLog
+import non.feature.heatmap.profile.ProfileCardsHook
 
-class HeatmapCore {
+class PluginSession {
     private val hooks = ArrayList<XC_MethodHook.Unhook>()
 
     fun load(cl: ClassLoader) {
         try {
-            HeatmapHook.init(cl, hooks)
+            ProfileCardsHook.init(cl, hooks)
         } catch (t: Throwable) {
-            HeatmapDebug.log("init FAILED: $t")
+            PluginLog.log("init FAILED: $t")
         }
     }
 
     fun unload() {
         try {
-            HeatmapHook.unload()
+            ProfileCardsHook.unload()
         } catch (_: Throwable) {}
 
         synchronized(hooks) {
@@ -45,15 +45,15 @@ class HeatmapCore {
         start: String,
         view: String,
     ) {
-        HeatmapHook.setHeatmap(dialogId, login, cols, levels, total, palette, caption, start, view)
+        ProfileCardsHook.setHeatmap(dialogId, login, cols, levels, total, palette, caption, start, view)
     }
 
     fun clearHeatmap(dialogId: String) {
-        HeatmapHook.clearHeatmap(dialogId)
+        ProfileCardsHook.clearHeatmap(dialogId)
     }
 
     fun setViewMode(ghView: String, wkView: String) {
-        HeatmapHook.setViewMode(ghView, wkView)
+        ProfileCardsHook.setViewMode(ghView, wkView)
     }
 
     fun setWakatime(
@@ -69,15 +69,15 @@ class HeatmapCore {
         view: String,
         wakaId: String,
     ) {
-        HeatmapHook.setWakatime(dialogId, login, totalText, dailyText, langs, cols, levels, start, palette, view, wakaId)
+        ProfileCardsHook.setWakatime(dialogId, login, totalText, dailyText, langs, cols, levels, start, palette, view, wakaId)
     }
 
     fun clearWakatime(dialogId: String) {
-        HeatmapHook.clearWakatime(dialogId)
+        ProfileCardsHook.clearWakatime(dialogId)
     }
 
     fun setCardOrder(order: String) {
-        HeatmapHook.setCardOrder(order)
+        ProfileCardsHook.setCardOrder(order)
     }
 
     fun setProfilePrefs(
@@ -89,23 +89,23 @@ class HeatmapCore {
         ghPalette: String,
         wkPalette: String,
     ) {
-        HeatmapHook.setProfilePrefs(dialogId, cardOrder, wakaDisplay, ghView, wkView, ghPalette, wkPalette)
+        ProfileCardsHook.setProfilePrefs(dialogId, cardOrder, wakaDisplay, ghView, wkView, ghPalette, wkPalette)
     }
 
     fun clearProfilePrefs(dialogId: String) {
-        HeatmapHook.clearProfilePrefs(dialogId)
+        ProfileCardsHook.clearProfilePrefs(dialogId)
     }
 
     fun setEditListener(listener: Runnable?) {
-        HeatmapHook.setEditListener(listener)
+        ProfileCardsHook.setEditListener(listener)
     }
 
     fun setServiceIcon(name: String, icon: android.graphics.Bitmap?) {
-        HeatmapHook.setServiceIcon(name, icon)
+        ProfileCardsHook.setServiceIcon(name, icon)
     }
 
-    fun getEditAnchor(): android.view.View? = HeatmapHook.getEditAnchor()
+    fun getEditAnchor(): android.view.View? = ProfileCardsHook.getEditAnchor()
 
-    fun getEditTarget(): String = HeatmapHook.getEditTarget()
+    fun getEditTarget(): String = ProfileCardsHook.getEditTarget()
 
 }
