@@ -292,24 +292,6 @@ class GitHubHeatmapPlugin(BasePlugin):
             opts.setLongPressSelectionEnabled(False)
         except Exception:
             pass
-        popup_shift = 48.0
-        try:
-            utilities = find_class("org.telegram.messenger.AndroidUtilities")
-            dp = getattr(utilities, "dp", None) or getattr(utilities, "m1177dp", None)
-            if dp is not None:
-                popup_shift = float(dp(48.0))
-        except Exception:
-            pass
-        for method_name, args in (
-            ("setDrawScrim", (False,)),
-            ("setGravity", (3,)),
-            ("forceBottom", (True,)),
-            ("translate", (0.0, -popup_shift)),
-        ):
-            try:
-                getattr(opts, method_name)(*args)
-            except Exception:
-                pass
 
     def _create_options(self, anchor: Any) -> Any:
         if anchor is None:
@@ -438,6 +420,7 @@ class GitHubHeatmapPlugin(BasePlugin):
                 root = self._create_options(anchor)
                 if root is None:
                     return
+                self._edit_popup = root
 
                 submenus: dict[str, Any] = {}
 
@@ -600,6 +583,15 @@ class GitHubHeatmapPlugin(BasePlugin):
         self.refresh_config()
         self._refresh_style()
         self._schedule_prefs_sync()
+        if key == Keys.waka_display:
+            popup = getattr(self, "_edit_popup", None)
+            self._edit_popup = None
+            try:
+                if popup is not None:
+                    popup.dismiss()
+            except Exception:
+                pass
+            run_on_ui_thread(self._show_edit_dialog, delay=150)
         return True
 
     def _generation_ok(self, generation: int) -> bool:
