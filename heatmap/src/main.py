@@ -1186,18 +1186,18 @@ class GitHubHeatmapPlugin(BasePlugin):
             self._toast(t("link_err_tos"), error=True)
             run_on_ui_thread(self.open_tos)
             return
-        api_key = str(raw_value if isinstance(raw_value, str) else "").strip()
-        if not api_key:
+        access_token = str(raw_value if isinstance(raw_value, str) else "").strip()
+        if not access_token:
             self._toast(t("waka_err_key"), error=True)
             return
-        threading.Thread(target=self._link_waka_worker, args=(api_key,), daemon=True).start()
+        threading.Thread(target=self._link_waka_worker, args=(access_token,), daemon=True).start()
 
-    def _link_waka_worker(self, api_key: str) -> None:
+    def _link_waka_worker(self, access_token: str) -> None:
         generation = self._generation
         account = self._active_account
         user_id = self._active_user_id or self._safe_current_user_id(account)
         try:
-            answer = self._ask_for_account(f"w {api_key} {_nonce()}", account)
+            answer = self._ask_for_account(f"w {access_token} {_nonce()}", account)
         except Exception as exc:
             log_event(self, "waka-link", f"ask failed {type(exc).__name__}")
             self._toast(f"{t('link_err_net')} ({exc})", error=True)

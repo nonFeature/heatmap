@@ -4,17 +4,17 @@ description: "Contributions from GitHub in Telegram profiles."
 # tos
 tos_header: "Agreement"
 tos_text: |-
-  The bot stores exactly three things: your Telegram ID, the confirmed GitHub login and the binding date. It never sees your phone number, messages or IP.
+  The database stores your Telegram ID as an HMAC, a linked GitHub login and/or public WakaTime UUID, the GitHub link date, and appearance preferences. GitHub device-code requests expire after 15 minutes, are encrypted in the database while pending, and are removed during expiry cleanup.
 
-  The data exists for one purpose: to draw the GitHub contribution graph in the profile. Any user of the bot can query the mapping — that is the price of a shared directory. If you do not want that, do not link: you simply get no card in your profile.
+  The database links a Telegram profile to GitHub and/or WakaTime so the plugin can show profile cards. Any bot user can query a linked profile — that is the price of a shared directory. If you do not want that, do not link an account; no card will be shown.
 
-  WakaTime is a separate binding: the API key is used once for verification and never stored; the bot keeps only the public stats ID. The card shows hours and languages, nothing personal.
+  WakaTime is a separate binding: your personal OAuth token passes through a Telegram inline query to the bot and is used once to verify your account with WakaTime over HTTPS. The token is not written to the database or logs and is processed in memory only for the request; the bot keeps only the public stats UUID. The card shows public hours and languages.
 
   The service also stores anonymous per-session aggregates: command and outcome counts, total processing time, and the final number of profiles with at least one binding. GitHub and WakaTime bindings belonging to one user count as one profile. These aggregates contain no Telegram IDs, query text, usernames or profile data, and are not linked to users.
 
   GitHub ownership is proven with the OAuth device flow: the code is entered on github.com/login/device and the token is never stored. No confirmation — no binding.
 
-  You can unlink at any time with the button below: the record is deleted and the login is freed.
+  GitHub and WakaTime can be unlinked separately at any time. Data for the unlinked service is removed; the other binding and appearance preferences remain.
 
   The plugin is not affiliated with GitHub or Telegram. No guarantees: the bot may break, data may be lost. A GitHub username can be renamed or released, and someone else may take it — then the graph in the profile will belong to them.
 tos_open: "Agreement"
