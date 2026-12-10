@@ -1,6 +1,8 @@
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 import client_utils
 from android_utils import run_on_ui_thread
@@ -8,7 +10,6 @@ from base_plugin import BasePlugin
 from client_utils import get_last_fragment
 from hook_utils import find_class, get_private_field
 from org.telegram.messenger.browser import Browser
-from ui.alert import AlertDialogBuilder
 from ui.bulletin import BulletinHelper
 
 from .features.account_switch import register_account_switch
@@ -158,7 +159,7 @@ class GitHubHeatmapPlugin(BasePlugin):
         self._gh_failed: dict[str, float] = {}
         self._waka_failed: dict[str, float] = {}
         self._link_stop: threading.Event | None = None
-        self._code_dialog: Any = None
+
         self._tos_dialog: Any = None
         self._last_username: str | None = None
         self._usernames: dict[int, str] = {}
@@ -507,7 +508,7 @@ class GitHubHeatmapPlugin(BasePlugin):
         self._choose_option([(t(f"view_{mode}"), i) for i, mode in enumerate(VIEW_MODES)], key)
 
     def _copy_and_toast(self, value: str) -> None:
-        self._copy_code(value)
+        self._copy_text(value)
         self._toast(t("card_copied"), error=False)
 
     def _open_card_url(self, url: str) -> None:
@@ -1165,103 +1166,51 @@ class GitHubHeatmapPlugin(BasePlugin):
         except Exception as exc:
             log_event(self, "waka-bound", f"set failed {exc!r}")
 
-    def waka_token_changed(self, value: Any = None, *_args: Any, **_kwargs: Any) -> None:
-        token = str(value or "").strip()
+    def link_wakatime(self, *_args: Any, **_kwargs: Any) -> None:
         try:
-            self.set_setting(Keys.waka_oauth_token, "", reload_settings=True)
+            self._link_wakatime()
         except Exception as exc:
-            log_event(self, "waka-link", f"token cleanup failed {exc!r}")
-        if token:
-            self.link_wakatime(token)
-
-    def link_wakatime(self, value: Any = None, *_args: Any, **_kwargs: Any) -> None:
-        try:
-            self._link_wakatime(value)
-        except Exception as exc:
-            log_event(self, "waka-link", f"crash {exc!r}")
+            log_event(self, "waka-link", f"crash {type(exc).__name__}")
             self._toast(t("waka_err_generic"), error=True)
 
-    def _link_wakatime(self, raw_value: Any = None) -> None:
+    def _link_wakatime(self) -> None:
         if not bool(self.get_setting(Keys.tos_accepted, False)):
             self._toast(t("link_err_tos"), error=True)
             run_on_ui_thread(self.open_tos)
             return
-        access_token = str(raw_value if isinstance(raw_value, str) else "").strip()
-        if not access_token:
-            self._toast(t("waka_err_key"), error=True)
-            return
-        threading.Thread(target=self._link_waka_worker, args=(access_token,), daemon=True).start()
-
-    def _link_waka_worker(self, access_token: str) -> None:
-        generation = self._generation
-        account = self._active_account
-        user_id = self._active_user_id or self._safe_current_user_id(account)
-        try:
-            answer = self._ask_for_account(f"w {access_token} {_nonce()}", account)
-        except Exception as exc:
-            log_event(self, "waka-link", f"ask failed {type(exc).__name__}")
-            self._toast(f"{t('link_err_net')} ({exc})", error=True)
-            return
-        kind, value, _ = parse_answer(answer)
-        if not self._generation_ok(generation) or user_id != self._safe_current_user_id(account):
-            return
-        if kind == "wakatime":
-            waka_id = clean_waka_id(value)
-            if not waka_id:
-                self._toast(t("waka_err_generic"), error=True)
+        if self._link_stop is not None:
+            stale = time.time() - getattr(self, "_link_started", 0.0) > LINK_POLL_TIMEOUT + 60
+            if not stale:
+                self._toast(t("link_pending"), error=False)
                 return
-            self.waka_lookup.clear()
-            self._set_waka_bound(waka_id)
-            self.refresh_config()
-            if user_id > 0:
-                self.waka_lookup.put(user_id, waka_id)
-                self._waka_stats.pop(waka_id, None)
-            run_on_ui_thread(self._rerender)
-            self._toast(t("waka_linked"), error=False)
-            return
-        self._toast(self._waka_error(kind, value), error=True)
+            self._link_stop = None
+        stop = threading.Event()
+        self._link_stop = stop
+        self._link_started = time.time()
+        self._toast(t("link_started"), error=False)
+        context = self._binding_context()
+        threading.Thread(target=self._link_worker, args=(stop, "wakatime", context), daemon=True).start()
 
     def unlink_wakatime(self, *_args: Any, **_kwargs: Any) -> None:
-        threading.Thread(target=self._unlink_waka_worker, daemon=True).start()
+        context = self._binding_context()
+        threading.Thread(target=self._unlink_waka_worker, args=(context,), daemon=True).start()
 
-    def _unlink_waka_worker(self) -> None:
-        generation = self._generation
-        account = self._active_account
-        user_id = self._active_user_id or self._safe_current_user_id(account)
-        try:
-            answer = self._ask_for_account(f"dw {_nonce()}", account)
-        except Exception as exc:
-            log_event(self, "waka-unlink", f"ask failed {exc!r}")
-            self._toast(f"{t('link_err_net')} ({exc})", error=True)
-            return
-        kind, value, _ = parse_answer(answer)
-        if not self._generation_ok(generation) or user_id != self._safe_current_user_id(account):
-            return
-        self.waka_lookup.clear()
-        if kind == "deleted":
-            self._set_waka_bound("")
-            self.refresh_config()
-            if user_id > 0:
-                run_on_ui_thread(lambda did=user_id: dex_bridge.clear_wakatime(did))
-            self._toast(t("waka_unlinked"), error=False)
-        elif kind == "err" and value == "none":
-            self._set_waka_bound("")
-            self._toast(t("waka_none"), error=True)
-        elif kind == "err":
-            self._toast(self._waka_error(kind, value), error=True)
-        else:
-            self._toast(t("waka_err_generic"), error=True)
-        run_on_ui_thread(self._rerender)
+    def _unlink_waka_worker(self, context: tuple[int, int, int] | None = None) -> None:
+        self._unlink_binding_worker("wakatime", self._binding_context() if context is None else context)
 
     def _waka_error(self, kind: str, value: str = "") -> str:
         reason = value if kind == "err" else kind
         known = {
-            "token": t("waka_err_token"),
-            "key": t("waka_err_key"),
             "ratelimit": t("link_err_ratelimit"),
             "wakatime": t("waka_err_net"),
             "disabled": t("link_err_disabled"),
-            "db": t("waka_err_generic"),
+            "expired": t("auth_err_expired"),
+            "denied": t("auth_err_denied"),
+            "busy": t("auth_err_busy"),
+            "github": t("link_err_github_net"),
+            "db": t("auth_err_generic"),
+            "provider": t("auth_err_generic"),
+            "invalid_response": t("auth_err_generic"),
         }
         return known.get(reason, t("waka_err_generic"))
 
@@ -1287,45 +1236,55 @@ class GitHubHeatmapPlugin(BasePlugin):
         self._link_stop = stop
         self._link_started = time.time()
         self._toast(t("link_started"), error=False)
-        threading.Thread(target=self._link_worker, args=(stop,), daemon=True).start()
+        context = self._binding_context()
+        threading.Thread(target=self._link_worker, args=(stop, "github", context), daemon=True).start()
 
     def check_bindings(self, *_args: Any, **_kwargs: Any) -> None:
-        threading.Thread(target=self._check_bindings_worker, daemon=True).start()
+        context = self._binding_context()
+        threading.Thread(target=self._check_bindings_worker, args=(context,), daemon=True).start()
 
-    def _check_bindings_worker(self) -> None:
-        bound = bool(str(self.get_setting(Keys.bound_login, "") or "").strip())
-        waka_bound = bool(str(self.get_setting(Keys.waka_bound, "") or "").strip())
-        if not bound and not waka_bound:
-            self._toast(t("link_check_none"), error=True)
+    def _check_bindings_worker(self, context: tuple[int, int, int] | None = None) -> None:
+        context = self._binding_context() if context is None else context
+        if not self._binding_context_ok(context):
             return
-        generation = self._generation
-        account = self._active_account
-        my_id = self._active_user_id or self._safe_current_user_id(account)
-        if my_id <= 0:
-            self._toast(t("link_err_generic"), error=True)
+        if not bool(self.get_setting(Keys.tos_accepted, self.config.tos_accepted)):
+            self._toast(t("link_err_tos"), error=True)
             return
         try:
-            answer = self._ask_for_account(f"u - {_nonce()}", account)
+            answer = self._ask_for_account(f"u - {_nonce()}", context[1])
         except Exception as exc:
-            log_event(self, "check", f"failed {exc!r}")
-            self._toast(f"{t('link_err_net')} ({exc})", error=True)
+            if self._binding_context_ok(context):
+                log_event(self, "check", f"failed {type(exc).__name__}")
+                run_on_ui_thread(lambda: self._apply_bindings_check(context, "err network"))
             return
+        if not self._binding_context_ok(context):
+            return
+        run_on_ui_thread(lambda: self._apply_bindings_check(context, answer))
+
+    def _apply_bindings_check(self, context: tuple[int, int, int], answer: str) -> None:
+        if not self._binding_context_ok(context):
+            return
+        my_id = context[2]
         kind, value, _ = parse_answer(answer)
-        if not self._generation_ok(generation):
-            return
         if kind == "pending":
-            self._toast(t("link_pending_min", value) if value.isdigit() else t("link_pending"), error=False)
+            self._toast(t("link_pending"), error=False)
             return
+        bound = bool(str(self.get_setting(Keys.bound_login, "") or "").strip())
+        waka_bound = bool(str(self.get_setting(Keys.waka_bound, "") or "").strip())
         messages: list[str] = []
         has_error = False
-        if bound:
+        info = parse_info(answer) if kind == "info" else None
+        if bound or (info is not None and clean_login(info[0])):
             text, err = self._apply_gh_check(my_id, kind, value, answer)
             messages.append(text)
             has_error = has_error or err
-        if waka_bound:
+        if waka_bound or (info is not None and clean_waka_id(info[1])):
             text, err = self._apply_wk_check(my_id, kind, value, answer)
             messages.append(text)
             has_error = has_error or err
+        if not messages:
+            messages.append(t("link_check_none") if kind in ("none", "info") else self._link_error(kind, value))
+            has_error = True
         self._toast(" · ".join(messages), error=has_error)
 
     def _apply_gh_check(self, my_id: int, kind: str, value: str, answer: str) -> tuple[str, bool]:
@@ -1336,7 +1295,6 @@ class GitHubHeatmapPlugin(BasePlugin):
                 self.lookup.clear()
                 self.refresh_config()
                 self._set_bound(login)
-                self._dismiss_code_dialog()
                 self.store.remember_binding(my_id, gh=login)
                 run_on_ui_thread(self._rerender)
                 return t("link_ok", login), False
@@ -1367,114 +1325,193 @@ class GitHubHeatmapPlugin(BasePlugin):
         return self._waka_error(kind, value), True
 
     def unlink_github(self, *_args: Any, **_kwargs: Any) -> None:
-        threading.Thread(target=self._unlink_worker, daemon=True).start()
+        context = self._binding_context()
+        threading.Thread(target=self._unlink_worker, args=(context,), daemon=True).start()
 
-    def _link_worker(self, stop: threading.Event) -> None:
+    def _binding_context(self) -> tuple[int, int, int]:
+        account = self._active_account
+        if account is None:
+            account = self._current_account()
+        user_id = self._active_user_id or self._safe_current_user_id(account)
+        return self._generation, account, user_id
+
+    def _binding_context_ok(self, context: tuple[int, int, int]) -> bool:
+        generation, account, user_id = context
+        if not self._generation_ok(generation) or user_id <= 0:
+            return False
+        if self._active_account is not None and self._active_account != account:
+            return False
+        if self._active_user_id and self._active_user_id != user_id:
+            return False
+        return account == self._current_account() and user_id == self._safe_current_user_id(account)
+
+    def _link_worker(self, stop: threading.Event, provider: str, context: tuple[int, int, int]) -> None:
         try:
-            self._link_flow(stop)
+            self._link_flow(stop, provider, context)
+        except Exception as exc:
+            if self._link_context_ok(stop, context):
+                log_event(self, f"{provider}-link", f"failed {type(exc).__name__}")
+                self._link_finish(stop, context, t("auth_err_generic"), error=True)
         finally:
-            if self._link_stop is stop:
+            if self._link_stop is stop and not self._link_context_ok(stop, context):
                 self._link_stop = None
 
-    def _link_flow(self, stop: threading.Event) -> None:
-        generation = self._generation
+    def _link_context_ok(self, stop: threading.Event, context: tuple[int, int, int]) -> bool:
+        return self._link_stop is stop and not stop.is_set() and self._binding_context_ok(context)
+
+    @staticmethod
+    def _authorization_url_ok(provider: str, url: str) -> bool:
+        if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in url) or "\\" in url:
+            return False
+        expected = ("github.com", "/login/oauth/authorize") if provider == "github" else ("wakatime.com", "/oauth/authorize")
         try:
-            account = self._active_account
-            user_id = self._active_user_id or self._safe_current_user_id(account)
-            answer = self._ask_for_account(f"l {_nonce()}", account)
+            parts = urlsplit(url)
+        except ValueError:
+            return False
+        return parts.scheme == "https" and (parts.netloc, parts.path) == expected and not parts.fragment
+
+    def _apply_waka_link(self, user_id: int, waka_id: str) -> None:
+        self.waka_lookup.clear()
+        self._set_waka_bound(waka_id)
+        self.refresh_config()
+        if user_id > 0:
+            self.waka_lookup.put(user_id, waka_id)
+            self.store.remember_binding(user_id, wk=waka_id)
+            self._waka_stats.pop(waka_id, None)
+        run_on_ui_thread(self._rerender)
+
+    def _link_flow(self, stop: threading.Event, provider: str, context: tuple[int, int, int]) -> None:
+        _, account, _ = context
+        if not self._link_context_ok(stop, context):
+            return
+        try:
+            command = "l" if provider == "github" else "wa"
+            answer = self._ask_for_account(f"{command} {_nonce()}", account)
         except Exception as exc:
-            log_event(self, "link", f"ask failed: {exc!r}")
-            self._link_finish(f"{t('link_err_net')} ({exc})", error=True)
+            if not self._link_context_ok(stop, context):
+                return
+            log_event(self, f"{provider}-link", f"ask failed {type(exc).__name__}")
+            self._link_finish(stop, context, t("link_err_net"), error=True)
             return
-        kind, value, extra = parse_answer(answer)
-        if not self._generation_ok(generation) or user_id != self._safe_current_user_id(account):
+        kind, value, _ = parse_answer(answer)
+        if not self._link_context_ok(stop, context):
             return
-        if kind != "code":
-            self._link_finish(self._link_error(kind, value), error=True)
+        if kind == "auth":
+            if answer != f"auth {value}" or not self._authorization_url_ok(provider, value):
+                self._link_finish(stop, context, self._provider_error(provider, "err", "invalid_response"), error=True)
+                return
+            self._open_url(value, guard=lambda: self._link_context_ok(stop, context))
+        elif provider == "wakatime" and kind == "wakatime":
+            waka_id = clean_waka_id(value)
+            if not waka_id:
+                self._link_finish(stop, context, t("auth_err_generic"), error=True)
+                return
+            self._link_finish(stop, context, t("waka_linked"), error=False, waka_id=waka_id)
+            return
+        else:
+            self._link_finish(stop, context, self._provider_error(provider, kind, value), error=True)
             return
 
-        self._copy_code(value)
-        self._show_code(value, extra or "https://github.com/login/device")
-
-        my_id = user_id
-        if my_id <= 0:
-            self._link_finish(t("link_err_generic"), error=True)
-            return
         deadline = time.time() + LINK_POLL_TIMEOUT
-        while not stop.is_set() and self._generation_ok(generation) and time.time() < deadline:
+        while self._link_context_ok(stop, context) and time.time() < deadline:
             if stop.wait(LINK_POLL_INTERVAL):
-                break
+                return
+            if not self._link_context_ok(stop, context):
+                return
             try:
                 answer = self._ask_for_account(f"u - {_nonce()}", account)
             except Exception as exc:
+                if not self._link_context_ok(stop, context):
+                    return
                 log_once(self, "link-poll", str(exc))
                 continue
             kind, value, _ = parse_answer(answer)
-            if not self._generation_ok(generation):
+            if not self._link_context_ok(stop, context):
                 return
             if kind == "pending":
-                if value == "slow":
-                    if stop.wait(LINK_POLL_INTERVAL * 2):
-                        break
-                    continue
                 continue
             if kind == "err" and value == "ratelimit":
                 if stop.wait(LINK_POLL_INTERVAL):
-                    break
+                    return
                 continue
             if kind == "info":
                 info = parse_info(answer)
-                login = clean_login(info[0]) if info is not None else ""
-                if not login:
-                    self._link_finish(t("link_err_login"), error=True)
-                    return
-                self.lookup.clear()
-                self.refresh_config()
-                self._set_bound(login)
-                self.lookup.put(my_id, login)
-                self.store.remember_binding(my_id, gh=login)
-                if info is not None and info[1]:
-                    waka = clean_waka_id(info[1])
-                    if waka and not clean_waka_id(str(self.get_setting(Keys.waka_bound, "") or "")):
-                        self._set_waka_bound(waka)
-                run_on_ui_thread(self._rerender)
-                self._link_finish(t("link_ok", login), error=False)
+                if provider == "github":
+                    login = clean_login(info[0]) if info is not None else ""
+                    if not login:
+                        self._link_finish(stop, context, t("link_err_login"), error=True)
+                        return
+                    self._link_finish(stop, context, t("link_ok", login), error=False, login=login)
+                else:
+                    waka_id = clean_waka_id(info[1]) if info is not None else ""
+                    if not waka_id:
+                        self._link_finish(stop, context, t("auth_err_generic"), error=True)
+                        return
+                    self._link_finish(stop, context, t("waka_linked"), error=False, waka_id=waka_id)
                 return
             if kind == "none":
-                self._link_finish(t("link_err_none"), error=True)
+                self._link_finish(stop, context, t("link_err_none"), error=True)
                 return
-            self._link_finish(self._link_error(kind, value), error=True)
+            self._link_finish(stop, context, self._provider_error(provider, kind, value), error=True)
             return
-        self._link_finish(t("link_err_timeout"), error=True)
+        self._link_finish(stop, context, t("link_err_timeout"), error=True)
 
-    def _unlink_worker(self) -> None:
-        generation = self._generation
+    def _provider_error(self, provider: str, kind: str, value: str = "") -> str:
+        if provider == "github":
+            return self._link_error(kind, value)
+        return self._waka_error(kind, value)
+
+    def _unlink_worker(self, context: tuple[int, int, int] | None = None) -> None:
+        self._unlink_binding_worker("github", self._binding_context() if context is None else context)
+
+    def _unlink_binding_worker(self, provider: str, context: tuple[int, int, int]) -> None:
+        if not self._binding_context_ok(context):
+            return
         try:
-            account = self._active_account
-            user_id = self._active_user_id or self._safe_current_user_id(account)
-            answer = self._ask_for_account(f"d {_nonce()}", account)
+            command = "d" if provider == "github" else "dw"
+            answer = self._ask_for_account(f"{command} {_nonce()}", context[1])
         except Exception as exc:
-            log_event(self, "unlink", f"ask failed {exc!r}")
-            self._toast(f"{t('link_err_net')} ({exc})", error=True)
+            if self._binding_context_ok(context):
+                log_event(self, f"{provider}-unlink", f"failed {type(exc).__name__}")
+                self._binding_notice(context, t("link_err_net"), error=True)
             return
+        if not self._binding_context_ok(context):
+            return
+        run_on_ui_thread(lambda: self._apply_unlink_result(provider, context, answer))
+
+    def _binding_notice(self, context: tuple[int, int, int], message: str, error: bool = False) -> None:
+        def go() -> None:
+            if self._binding_context_ok(context):
+                self._toast(message, error)
+
+        run_on_ui_thread(go)
+
+    def _apply_unlink_result(self, provider: str, context: tuple[int, int, int], answer: str) -> None:
+        if not self._binding_context_ok(context):
+            return
+        user_id = context[2]
         kind, value, _ = parse_answer(answer)
-        if not self._generation_ok(generation):
-            return
-        self.lookup.clear()
-        if user_id != self._safe_current_user_id(account):
-            return
-        if kind == "deleted":
-            self.refresh_config()
-            self._set_bound("")
-            my_id = self._current_user_id()
-            if my_id > 0:
-                run_on_ui_thread(lambda did=my_id: dex_bridge.clear_heatmap(did))
-            self._toast(t("unlink_ok"), error=False)
-        elif kind == "err":
-            self._toast(self._link_error(kind, value), error=True)
+        if provider == "wakatime":
+            self.waka_lookup.clear()
+            if kind == "deleted" or (kind == "err" and value == "none"):
+                self._set_waka_bound("")
+                self.refresh_config()
+                dex_bridge.clear_wakatime(user_id)
+                self._toast(t("waka_unlinked") if kind == "deleted" else t("waka_none"), error=kind != "deleted")
+            else:
+                self._toast(self._waka_error(kind, value), error=True)
         else:
-            self._toast(t("unlink_none"), error=True)
-        run_on_ui_thread(self._rerender)
+            self.lookup.clear()
+            if kind == "deleted":
+                self._set_bound("")
+                self.refresh_config()
+                dex_bridge.clear_heatmap(user_id)
+                self._toast(t("unlink_ok"), error=False)
+            elif kind == "err":
+                self._toast(self._link_error(kind, value), error=True)
+            else:
+                self._toast(t("unlink_none"), error=True)
+        self._rerender()
 
     def _link_error(self, kind: str, value: str = "") -> str:
         reason = value if kind == "err" else kind
@@ -1482,32 +1519,46 @@ class GitHubHeatmapPlugin(BasePlugin):
             "disabled": t("link_err_disabled"),
             "taken": t("link_err_taken"),
             "already": t("link_err_already"),
-            "mismatch": t("link_err_mismatch"),
             "expired": t("link_err_expired"),
             "none": t("link_err_none"),
             "ratelimit": t("link_err_ratelimit"),
-            "device": t("link_err_device"),
             "github": t("link_err_github_net"),
+            "wakatime": t("waka_err_net"),
             "login": t("link_err_login"),
+            "denied": t("auth_err_denied"),
+            "busy": t("auth_err_busy"),
+            "db": t("auth_err_generic"),
+            "provider": t("auth_err_generic"),
+            "invalid_response": t("auth_err_generic"),
         }
         return known.get(reason, t("link_err_generic"))
 
-    def _link_finish(self, message: str, error: bool = True) -> None:
-        self._link_stop = None
-        self._dismiss_code_dialog()
-        if not self._alive:
-            return
-        self._toast(message, error)
-
-    def _dismiss_code_dialog(self) -> None:
+    def _link_finish(
+        self,
+        stop: threading.Event,
+        context: tuple[int, int, int],
+        message: str,
+        error: bool = True,
+        *,
+        login: str = "",
+        waka_id: str = "",
+    ) -> None:
         def go() -> None:
-            dialog = self._code_dialog
-            self._code_dialog = None
-            if dialog is not None:
-                try:
-                    dialog.dismiss()
-                except Exception:
-                    pass
+            if not self._link_context_ok(stop, context):
+                return
+            user_id = context[2]
+            if login:
+                self.lookup.clear()
+                self._set_bound(login)
+                self.lookup.put(user_id, login)
+                self.store.remember_binding(user_id, gh=login)
+                self.refresh_config()
+            if waka_id:
+                self._apply_waka_link(user_id, waka_id)
+            if login:
+                self._rerender()
+            self._link_stop = None
+            self._toast(message, error)
 
         run_on_ui_thread(go)
 
@@ -1532,40 +1583,7 @@ class GitHubHeatmapPlugin(BasePlugin):
             log_once(self, "app-context", str(exc))
             return None
 
-    def _show_code(self, code: str, url: str) -> None:
-        def go() -> None:
-            try:
-                fragment = get_last_fragment()
-                activity = fragment.getParentActivity() if fragment is not None else None
-                if activity is None:
-                    return
-                previous = self._code_dialog
-                self._code_dialog = None
-                if previous is not None:
-                    try:
-                        previous.dismiss()
-                    except Exception:
-                        pass
-                builder = AlertDialogBuilder(activity)
-                builder.set_title(t("link_code_title"))
-                builder.set_message(code + "\n\n" + t("link_code_hint"))
-
-                def open_page(dialog: Any, _which: int = 0) -> None:
-                    self._open_url(url)
-                    dialog.dismiss()
-
-                def close_page(dialog: Any, _which: int = 0) -> None:
-                    dialog.dismiss()
-
-                builder.set_positive_button(t("link_open"), open_page)
-                builder.set_negative_button(t("tos_close"), close_page)
-                self._code_dialog = builder.show()
-            except Exception as exc:
-                log_event(self, "link", f"code dialog failed {exc!r}")
-
-        run_on_ui_thread(go)
-
-    def _copy_code(self, code: str) -> None:
+    def _copy_text(self, value: str) -> None:
         def go() -> None:
             try:
                 context = self._ui_context()
@@ -1576,14 +1594,16 @@ class GitHubHeatmapPlugin(BasePlugin):
                 if context_class is None or clip_class is None:
                     return
                 clipboard = context.getSystemService(context_class.CLIPBOARD_SERVICE)
-                clipboard.setPrimaryClip(clip_class.newPlainText("heatmap", str(code)))
+                clipboard.setPrimaryClip(clip_class.newPlainText("heatmap", str(value)))
             except Exception as exc:
-                log_once(self, "copy-code", str(exc))
+                log_once(self, "copy-text", str(exc))
 
         run_on_ui_thread(go)
 
-    def _open_url(self, url: str) -> None:
+    def _open_url(self, url: str, *, guard: Callable[[], bool] | None = None) -> None:
         def go() -> None:
+            if guard is not None and not guard():
+                return
             try:
                 intent_class = find_class("android.content.Intent")
                 uri_class = find_class("android.net.Uri")
@@ -1853,6 +1873,9 @@ class GitHubHeatmapPlugin(BasePlugin):
     def handle_account_switch(self, account: int) -> None:
         if not self._alive or account == self._active_account or account < 0:
             return
+        if self._link_stop is not None:
+            self._link_stop.set()
+            self._link_stop = None
         self._stop_autorefresh()
         with self._state_lock:
             self.inflight.clear()
@@ -1968,7 +1991,6 @@ class GitHubHeatmapPlugin(BasePlugin):
         if self._link_stop is not None:
             self._link_stop.set()
             self._link_stop = None
-        self._dismiss_code_dialog()
         self._dismiss_tos_dialog()
         dex_bridge.unload()
         self.store.clear_memory()

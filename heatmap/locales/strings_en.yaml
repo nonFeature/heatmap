@@ -4,15 +4,15 @@ description: "Contributions from GitHub in Telegram profiles."
 # tos
 tos_header: "Agreement"
 tos_text: |-
-  The database stores your Telegram ID as an HMAC, a linked GitHub login and/or public WakaTime UUID, the GitHub link date, and appearance preferences. GitHub device-code requests expire after 15 minutes, are encrypted in the database while pending, and are removed during expiry cleanup.
+  The database stores your Telegram ID as an HMAC, a linked GitHub login and/or public WakaTime UUID, the GitHub link date, and appearance preferences. Pending OAuth authorizations expire after 15 minutes.
 
   The database links a Telegram profile to GitHub and/or WakaTime so the plugin can show profile cards. Any bot user can query a linked profile — that is the price of a shared directory. If you do not want that, do not link an account; no card will be shown.
 
-  WakaTime is a separate binding: your personal OAuth token passes through a Telegram inline query to the bot and is used once to verify your account with WakaTime over HTTPS. The token is not written to the database or logs and is processed in memory only for the request; the bot keeps only the public stats UUID. The card shows public hours and languages.
+  WakaTime is linked through an OAuth URL that opens in your external browser. The OAuth server processes the token; it is not sent to the bot, plugin, or Telegram. The bot keeps only the public stats UUID. The card shows public hours and languages.
 
   The service also stores anonymous per-session aggregates: command and outcome counts, total processing time, and the final number of profiles with at least one binding. GitHub and WakaTime bindings belonging to one user count as one profile. These aggregates contain no Telegram IDs, query text, usernames or profile data, and are not linked to users.
 
-  GitHub ownership is proven with the OAuth device flow: the code is entered on github.com/login/device and the token is never stored. No confirmation — no binding.
+  GitHub ownership is proven with browser-based OAuth through a secure callback. The OAuth token is processed by the server and is not sent to the bot, plugin or Telegram. No confirmation — no binding.
 
   GitHub and WakaTime can be unlinked separately at any time. Data for the unlinked service is removed; the other binding and appearance preferences remain.
 
@@ -38,37 +38,32 @@ status_linked: "linked"
 link_action: "Link"
 unlink_action: "Unlink"
 cancel: "Cancel"
-waka_key_hint: "Paste your personal OAuth token from https://wakatime.com/oauth (API keys no longer work) — it goes to the bot and is never stored locally"
+waka_link_hint: "WakaTime opens in your browser. Approve access there; no token is sent to the bot or plugin."
 waka_public_hint: "Enable public profile and coding activity sharing at https://wakatime.com/settings/profile to display your card and heatmap."
-waka_key_alert: "Paste your personal WakaTime OAuth token. It goes to the bot and is never stored; API keys no longer work."
-waka_link_title: "WakaTime"
-waka_token_hint: "OAuth token"
 waka_linked: "WakaTime linked"
 waka_unlinked: "WakaTime unlinked"
 waka_none: "WakaTime is not linked"
 
 # github binding
-link_started: "Requesting a code from GitHub…"
+link_started: "Opening authorization page…"
 link_pending: "Linking is already in progress"
-link_pending_min: "Waiting for GitHub confirmation, ~{0} min left"
-link_code_title: "GitHub code"
-link_code_hint: "It is in the clipboard. If pasting fails, type it manually at github.com/login/device."
-link_open: "Open the page"
 link_ok: "Done: {0}"
 link_err_tos: "Accept the terms first"
 link_err_login: "GitHub returned an invalid login"
 link_err_net: "Bot is unreachable, try later"
-link_err_timeout: "Code was not confirmed, linking cancelled"
+link_err_timeout: "Authorization timed out, start linking again"
 link_err_generic: "Something went wrong, try again"
 link_err_ratelimit: "GitHub rate limit hit, try again later"
 link_err_github_net: "Bot server could not reach GitHub"
-link_err_device: "GitHub refused to issue a code: check GITHUB_CLIENT_ID and device flow"
-link_err_disabled: "The bot has no OAuth App configured"
+link_err_disabled: "The bot has no OAuth Worker configured"
 link_err_taken: "This login is already bound to another account"
 link_err_already: "Already linked, unlink first"
-link_err_mismatch: "A different account was confirmed, request dropped"
-link_err_expired: "Code expired, start over"
+link_err_expired: "Authorization expired, start linking again"
 link_err_none: "No pending request — start linking again"
+auth_err_expired: "Authorization expired, start linking again"
+auth_err_denied: "Access was not approved"
+auth_err_busy: "Another account-linking flow is already active"
+auth_err_generic: "Could not complete authorization, try again"
 unlink_ok: "Binding removed"
 unlink_none: "Nothing to remove"
 
@@ -126,8 +121,6 @@ waka_total_7d: "{0} hrs in 7 days"
 waka_daily: "{0} hrs a day on average"
 
 # waka errors
-waka_err_key: "Enter your WakaTime OAuth token (wakatime.com/oauth)"
-waka_err_token: "Token rejected: you need a personal OAuth token from wakatime.com/oauth, not an API key"
 waka_err_net: "WakaTime is unreachable"
 waka_err_profile: "WakaTime stats are private: enable your public profile in wakatime.com settings"
 waka_err_generic: "Something went wrong, try again"
