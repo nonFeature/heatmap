@@ -1386,7 +1386,7 @@ class GitHubHeatmapPlugin(BasePlugin):
         if not self._link_context_ok(stop, context):
             return
         try:
-            command = "l" if provider == "github" else "wa"
+            command = "l" if provider == "github" else "w"
             answer = self._ask_for_account(f"{command} {_nonce()}", account)
         except Exception as exc:
             if not self._link_context_ok(stop, context):
