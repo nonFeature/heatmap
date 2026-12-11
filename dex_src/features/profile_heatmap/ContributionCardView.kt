@@ -119,15 +119,15 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
     private var pendingLayoutAnimation: LayoutMetrics? = null
     private var snapLayoutOnNextMeasure = true
     private var layoutAnimationActive = false
-    private var layoutAnchorRight = false
-    private var pendingRightAfterModeChange = false
+    private var layoutScrollAnchoring = false
+    private var pendingScrollAnchor = false
+    private val scrollAnchor = HeatmapScrollAnchor()
     private var layoutAnimationStartHeight = 0f
     private var layoutAnimationEndHeight = 0f
     private var resizeTransitionRequested = false
 
     private var scrollHost: Any? = null
     private var scrollKind = ""
-    private var suppressScrollSave = false
 
     private data class LayoutMetrics(
         val mode: Layout,
@@ -221,18 +221,16 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
         scrollKind = kind
         snapLayoutOnNextMeasure = hostChanged || initialContent
         snapNext = snapLayoutOnNextMeasure
-        layoutAnimator?.cancel()
-        layoutAnimator = null
-        pendingLayoutAnimation = null
-        layoutAnimationActive = false
-        layoutAnchorRight = false
-        pendingRightAfterModeChange = false
+        cancelLayoutAnimation()
+        scroll.cancelPendingScroll()
+        scrollAnchor.clear()
+        pendingScrollAnchor = false
         pendingScrollEnd = hostChanged || initialContent
     }
 
     protected fun updateHeightAnimationState(modeChanged: Boolean): Boolean {
         val content = hasContent()
-        if (hadContent && content && modeChanged) resetScrollForViewModeChange()
+        if (!snapLayoutOnNextMeasure && hadContent && content && modeChanged) resetScrollForViewModeChange()
         val animatedSwitch = !snapLayoutOnNextMeasure && hadContent && content && modeChanged
         snapNext = !animatedSwitch
         resizeTransitionRequested = resizeTransitionRequested || animatedSwitch
@@ -247,13 +245,23 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
     }
 
     protected fun resetScrollForViewModeChange() {
+        // The legacy entry point is also used by WakaTime's display-mode setter.
+        if (snapLayoutOnNextMeasure || !gridVisible()) return
+        val target = resolvedLayoutMetrics(width)
+        val current = LayoutMetrics(layout, layoutCell, layoutGap, layoutMonth, layoutLabels, layoutGutter)
+        if (!layoutScrollAnchoring && target == current) return
+        captureScrollAnchorForLayoutChange()
+    }
+
+    private fun captureScrollAnchorForLayoutChange() {
+        // Capture laid-out geometry once, never an already-clamped transition frame.
+        if (!pendingScrollAnchor && !layoutScrollAnchoring) {
+            scrollAnchor.capture(scroll.scrollX, scroll.width, strip.width)
+        }
         pendingScrollEnd = false
-        pendingRightAfterModeChange = true
+        pendingScrollAnchor = true
         scroll.cancelPendingScroll()
-        suppressScrollSave = true
         scroll.stopForLayoutAnimation()
-        scroll.scrollToRightEdge()
-        suppressScrollSave = false
     }
 
     private fun measureContentHeightFor(metrics: LayoutMetrics): Int {
@@ -353,21 +361,20 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
     open fun releaseResources() {
         cancelAnimator()
         cancelPaletteAnimation()
-        layoutAnimator?.cancel()
-        layoutAnimator = null
-        pendingLayoutAnimation = null
-        layoutAnimationActive = false
-        layoutAnchorRight = false
-        pendingRightAfterModeChange = false
+        cancelLayoutAnimation()
+        scrollAnchor.clear()
+        pendingScrollAnchor = false
         scroll.cancelPendingScroll()
+        scrollHost = null
+        scrollKind = ""
         host = null
     }
 
     fun setViewMode(view: String) {
         val normalized = normalizeViewMode(view)
         if (this.cardViewMode == normalized) return
-        if (hadContent) resetScrollForViewModeChange()
         this.cardViewMode = normalized
+        if (hadContent) resetScrollForViewModeChange()
         snapNext = !hadContent
         requestLayout()
         invalidate()
@@ -394,7 +401,7 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
     }
 
     /** Chooses compact/large/full by the setting and, for `auto`, by the available width. */
-    private fun resolveLayout(width: Int) {
+    private fun resolvedLayoutMetrics(width: Int): LayoutMetrics {
         val mode = when (cardViewMode) {
             "compact" -> Layout.COMPACT
             "large" -> Layout.LARGE
@@ -431,10 +438,15 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
                 labels = true
             }
         }
-        val target = LayoutMetrics(mode, cell, gap, month, labels, if (labels) weekdayWidth else 0f)
+        return LayoutMetrics(mode, cell, gap, month, labels, if (labels) weekdayWidth else 0f)
+    }
+
+    private fun resolveLayout(width: Int) {
+        val target = resolvedLayoutMetrics(width)
         val current = LayoutMetrics(layout, layoutCell, layoutGap, layoutMonth, layoutLabels, layoutGutter)
         if (layoutAnimator != null) return
         if (target == current) {
+            snapLayoutOnNextMeasure = false
             if (resizeTransitionRequested && layoutAnimator == null && pendingLayoutAnimation == null && hadContent && isAttachedToWindow) {
                 pendingLayoutAnimation = current
                 post {
@@ -448,6 +460,7 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
             applyLayoutMetrics(target)
             snapLayoutOnNextMeasure = false
         } else {
+            captureScrollAnchorForLayoutChange()
             pendingLayoutAnimation = target
             if (isInLayout) {
                 post {
@@ -475,16 +488,11 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
         if (layoutAnimator != null) return
         pendingLayoutAnimation = null
         val from = LayoutMetrics(layout, layoutCell, layoutGap, layoutMonth, layoutLabels, layoutGutter)
-        val anchorRight = gridVisible() && from != target
-        layoutAnchorRight = anchorRight
-        if (anchorRight) {
-            pendingScrollEnd = false
-            scroll.cancelPendingScroll()
-            suppressScrollSave = true
-            scroll.stopForLayoutAnimation()
-            scroll.scrollToRightEdge()
-            suppressScrollSave = false
-        }
+        val anchorScroll = gridVisible() && from != target
+        if (anchorScroll) captureScrollAnchorForLayoutChange()
+        layoutScrollAnchoring = anchorScroll
+        // A WakaTime footer-only resize must not restore or reset grid scrolling.
+        if (!anchorScroll) pendingScrollAnchor = false
         layoutAnimationStartHeight = curHeight
         layoutAnimationEndHeight = measureContentHeightFor(target).toFloat()
         layoutAnimationActive = true
@@ -512,25 +520,21 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
             strip.setLabelAlpha(layoutLabelAlpha)
             curHeight = layoutAnimationStartHeight + (layoutAnimationEndHeight - layoutAnimationStartHeight) * amount
             targetHeight = layoutAnimationEndHeight.roundToInt()
-            if (anchorRight) {
-                suppressScrollSave = true
-                scroll.scrollToRightEdge()
-                suppressScrollSave = false
-            }
             requestLayout()
             invalidate()
         }
         value.addListener(object : AnimatorListenerAdapter() {
             override fun onAnimationEnd(animation: Animator) {
+                if (layoutAnimator !== value) return
                 applyLayoutMetrics(target)
-                if (anchorRight) pendingRightAfterModeChange = true
-                layoutAnchorRight = false
+                if (anchorScroll) pendingScrollAnchor = true
+                layoutScrollAnchoring = false
                 layoutAnimationActive = false
                 resizeTransitionRequested = false
                 snapLayoutOnNextMeasure = false
                 curHeight = layoutAnimationEndHeight
                 targetHeight = layoutAnimationEndHeight.roundToInt()
-                if (layoutAnimator === value) layoutAnimator = null
+                layoutAnimator = null
                 requestLayout()
                 invalidate()
             }
@@ -540,6 +544,18 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
     }
 
     private fun lerpMetric(from: Float, to: Float, amount: Float): Float = from + (to - from) * amount
+
+    private fun cancelLayoutAnimation() {
+        // An interrupted frame may already have the final targetHeight, but not curHeight.
+        if (layoutAnimator != null || pendingLayoutAnimation != null) snapNext = true
+        layoutAnimator?.removeAllListeners()
+        layoutAnimator?.cancel()
+        layoutAnimator = null
+        pendingLayoutAnimation = null
+        layoutAnimationActive = false
+        layoutScrollAnchoring = false
+        resizeTransitionRequested = false
+    }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
@@ -574,29 +590,22 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
         val contentLeft = (padX + layoutGutter).toInt()
         val contentTop = (padTop + headerHeight + headerGap).toInt()
         val viewport = (width - contentLeft - padX.toInt()).coerceAtLeast(1)
-        val anchoring = (layoutAnimationActive && layoutAnchorRight) || pendingRightAfterModeChange
-        if (anchoring) suppressScrollSave = true
         scroll.layout(contentLeft, contentTop, contentLeft + viewport, contentTop + scroll.measuredHeight)
-        if (anchoring) suppressScrollSave = false
 
         val maxScroll = (strip.measuredWidth - viewport).coerceAtLeast(0)
-        if ((layoutAnimationActive && layoutAnchorRight) || pendingRightAfterModeChange) {
-            pendingRightAfterModeChange = false
-            suppressScrollSave = true
-            scroll.scrollTo(maxScroll, 0)
-            suppressScrollSave = false
+        if (layoutScrollAnchoring || pendingScrollAnchor) {
+            scroll.scrollTo(scrollAnchor.offset(viewport, strip.width), 0)
+            // A posted animation has not started yet; keep the pre-change anchor
+            // through that first layout and through the final measured geometry.
+            if (!layoutAnimationActive && pendingLayoutAnimation == null) pendingScrollAnchor = false
         } else if (pendingScrollEnd) {
             pendingScrollEnd = false
-            suppressScrollSave = true
             scroll.scrollTo(maxScroll, 0)
-            suppressScrollSave = false
             if (maxScroll > 0) {
                 scroll.scheduleScrollEndCheck(maxScroll)
             }
         } else if (maxScroll == 0 && scroll.scrollX != 0) {
-            suppressScrollSave = true
             scroll.scrollTo(0, 0)
-            suppressScrollSave = false
         }
         scroll.syncEdgeEffects(scroll.scrollX, viewport)
     }
@@ -658,6 +667,7 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
         super.onDetachedFromWindow()
         cancelAnimator()
         cancelPaletteAnimation()
+        cancelLayoutAnimation()
         pendingColorRefresh = true
         scroll.cancelPendingScroll()
     }
