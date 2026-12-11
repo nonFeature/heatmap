@@ -3,7 +3,7 @@ package non.feature.heatmap.profile
 import android.content.Context
 
 /**
- * Карточка GitHub: год контрибуций гридом, заголовок @login, справа — подпись со счётом.
+ * Карточка GitHub: год контрибуций гридом, логин и имя в шапке, справа — подпись со счётом.
  * Вся механика строки (раскладка, скролл, тема, анимации) — в ContributionCardView.
  */
 class GithubRowView(context: Context) : ContributionCardView(context) {
@@ -12,6 +12,7 @@ class GithubRowView(context: Context) : ContributionCardView(context) {
     override val cardKind: String get() = "github"
 
     private var caption: String = ""
+    private var displayName: String = ""
 
     fun bind(
         host: Any?,
@@ -23,6 +24,7 @@ class GithubRowView(context: Context) : ContributionCardView(context) {
         start: String = "",
         view: String = "auto",
         needsDivider: Boolean = false,
+        displayName: String = "",
     ) {
         if (host != null) this.host = host
         prepareForBind(host, cardKind)
@@ -33,6 +35,7 @@ class GithubRowView(context: Context) : ContributionCardView(context) {
         val dataChanged = this.levels != levels || this.cols != cols || this.start != start || this.paletteSpec != spec
 
         this.login = login
+        this.displayName = singleLineName(displayName)
         this.levels = levels
         this.cols = cols
         this.caption = caption
@@ -60,7 +63,9 @@ class GithubRowView(context: Context) : ContributionCardView(context) {
 
     override fun gridVisible(): Boolean = hasContent()
 
-    override fun titleText(): String? = login?.takeIf { it.isNotEmpty() }?.let { "@$it" }
+    override fun titleText(): String? = login?.takeIf { it.isNotEmpty() }
+
+    override fun secondaryTitleText(): String = displayName
 
     override fun rightHeaderText(): String = caption
 

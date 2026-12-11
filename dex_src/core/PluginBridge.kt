@@ -54,8 +54,9 @@ object PluginBridge {
         caption: String,
         start: String,
         view: String,
+        displayName: String,
     ) {
-        core?.setHeatmap(dialogId, login, cols, levels, total, palette, caption, start, view)
+        core?.setHeatmap(dialogId, login, cols, levels, total, palette, caption, start, view, displayName)
     }
 
     @JvmStatic
@@ -81,8 +82,9 @@ object PluginBridge {
         palette: String,
         view: String,
         wakaId: String,
+        displayName: String,
     ) {
-        core?.setWakatime(dialogId, login, totalText, dailyText, langs, cols, levels, start, palette, view, wakaId)
+        core?.setWakatime(dialogId, login, totalText, dailyText, langs, cols, levels, start, palette, view, wakaId, displayName)
     }
 
     @JvmStatic

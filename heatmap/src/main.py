@@ -29,7 +29,7 @@ from .utils.dex_utils import (
     dex_bridge,
     load_svg_bitmap,
 )
-from .utils.github import clean_login, fetch_contributions
+from .utils.github import clean_display_name, clean_login, fetch_contributions
 from .utils.inline import INLINE_BOT, RESOLVE_MISS_TTL, RESOLVE_TTL, Cache, ask, parse_answer, parse_info
 from .utils.log_utils import log_event, log_once
 from .utils.plural import plural_index
@@ -973,9 +973,9 @@ class GitHubHeatmapPlugin(BasePlugin):
         try:
             total_hours = float(stats.get("total_seconds", 0.0)) / 3600.0
             daily_hours = float(stats.get("daily_average", 0.0)) / 3600.0
-            username = str(stats.get("username") or "").strip().lstrip("@")
-            display_name = str(stats.get("display_name") or "").strip()
-            header_label = f"@{username}" if username else display_name
+            username = clean_display_name(stats.get("username")).lstrip("@")
+            display_name = clean_display_name(stats.get("display_name"))
+            header_label = username or display_name
         except Exception as exc:
             log_once(self, "waka-push", str(exc))
             return
@@ -1011,6 +1011,7 @@ class GitHubHeatmapPlugin(BasePlugin):
             palette,
             self.config.waka_view,
             waka_id,
+            display_name,
         )
 
     def request_waka(self, waka_id: str) -> None:
@@ -2138,7 +2139,8 @@ class GitHubHeatmapPlugin(BasePlugin):
             caption = t("heatmap_caption", total, forms[plural_index(total, get_system_language())])
         palette = self._palette_spec("gh")
         start = str(data.get("start", "") or "")
-        dex_bridge.set_heatmap(dialog_id, login, cols, levels, total, palette, caption, start, self.config.gh_view)
+        display_name = clean_display_name(data.get("display_name"))
+        dex_bridge.set_heatmap(dialog_id, login, cols, levels, total, palette, caption, start, self.config.gh_view, display_name)
 
     def request(self, login: str) -> None:
         login = clean_login(login)

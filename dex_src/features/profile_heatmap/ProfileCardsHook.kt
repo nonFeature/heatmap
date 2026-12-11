@@ -57,6 +57,7 @@ object ProfileCardsHook {
         val caption: String,
         val start: String,
         val view: String,
+        val displayName: String,
     )
 
     /** Карточка WakaTime: все строки приходят готовыми из Python, Kotlin только рисует. */
@@ -71,6 +72,7 @@ object ProfileCardsHook {
         val palette: String,
         val view: String,
         val wakaId: String = "",
+        val displayName: String = "",
     )
 
     class ProfilePrefs(
@@ -128,6 +130,7 @@ object ProfileCardsHook {
         caption: String,
         start: String,
         view: String,
+        displayName: String,
     ) {
         val id = dialogId.trim().toLongOrNull()
         if (id == null) {
@@ -145,6 +148,8 @@ object ProfileCardsHook {
         val parsedTotal = total.trim().toIntOrNull() ?: -1
         val previous = synchronized(rows) { rows[id] }
         if (previous != null &&
+            previous.login == login &&
+            previous.displayName == displayName &&
             previous.cols == parsedCols &&
             previous.total == parsedTotal &&
             previous.levels == levels &&
@@ -155,7 +160,7 @@ object ProfileCardsHook {
         ) {
             return
         }
-        synchronized(rows) { rows[id] = RowData(login, parsedCols, levels, parsedTotal, palette, caption, start, view) }
+        synchronized(rows) { rows[id] = RowData(login, parsedCols, levels, parsedTotal, palette, caption, start, view, displayName) }
         // Let the list rebind our row: RecyclerView measures it and the cells below follow.
         notifyAdapter(id)
     }
@@ -357,6 +362,7 @@ object ProfileCardsHook {
         palette: String,
         view: String,
         wakaId: String,
+        displayName: String,
     ) {
         val id = dialogId.trim().toLongOrNull()
         if (id == null) {
@@ -371,6 +377,7 @@ object ProfileCardsHook {
         val previous = synchronized(wakaRows) { wakaRows[id] }
         if (previous != null &&
             previous.login == login &&
+            previous.displayName == displayName &&
             previous.totalText == totalText &&
             previous.dailyText == dailyText &&
             previous.langs == langs &&
@@ -384,7 +391,7 @@ object ProfileCardsHook {
             return
         }
         synchronized(wakaRows) {
-            wakaRows[id] = WakaRowData(login, totalText, dailyText, langs, parsedCols, levels, start, palette, view, wakaId)
+            wakaRows[id] = WakaRowData(login, totalText, dailyText, langs, parsedCols, levels, start, palette, view, wakaId, displayName)
         }
         notifyAdapter(id)
     }
@@ -935,9 +942,9 @@ object ProfileCardsHook {
         val ghView = effectiveGhView(dialogId)
         val divider = ghNeedsDivider(dialogId)
         if (data == null || data.cols <= 0 || data.levels.isEmpty()) {
-            view.bind(host, data?.login, null, 0, "", "", "", ghView, divider)
+            view.bind(host, data?.login, null, 0, "", "", "", ghView, divider, "")
         } else {
-            view.bind(host, data.login, data.levels, data.cols, data.caption, effectiveGhPalette(dialogId, data.palette), data.start, ghView, divider)
+            view.bind(host, data.login, data.levels, data.cols, data.caption, effectiveGhPalette(dialogId, data.palette), data.start, ghView, divider, data.displayName)
         }
     }
 
@@ -947,11 +954,11 @@ object ProfileCardsHook {
         val wkView = effectiveWkView(dialogId)
         val divider = wakaNeedsDivider(dialogId)
         if (data == null) {
-            view.bind(host, null, "", "", "", 0, "", "", "", wkView, display, "", divider)
+            view.bind(host, null, "", "", "", 0, "", "", "", wkView, display, "", divider, "")
         } else {
             view.bind(
                 host, data.login, data.totalText, data.dailyText, data.langs,
-                data.cols, data.levels, data.start, effectiveWkPalette(dialogId, data.palette), wkView, display, data.wakaId, divider,
+                data.cols, data.levels, data.start, effectiveWkPalette(dialogId, data.palette), wkView, display, data.wakaId, divider, data.displayName,
             )
         }
     }

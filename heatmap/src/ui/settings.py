@@ -4,6 +4,7 @@ from ui.settings import Divider, Header, Selector, Text
 
 from ..methods import t
 from ..utils.dex_utils import CARD_ORDERS, PALETTES, VIEW_MODES, WAKA_DISPLAY_MODES
+from ..utils.github import clean_display_name
 
 
 class Keys:
@@ -64,9 +65,9 @@ def get_bindings_settings(plugin: Any) -> list[Any]:
         if store is not None:
             try:
                 waka_info = store.waka_data(waka_bound) or {}
-                waka_username = str(waka_info.get("username") or "").strip().lstrip("@")
-                waka_name = str(waka_info.get("display_name") or "").strip()
-                waka_display = f"@{waka_username}" if waka_username else waka_name
+                waka_username = clean_display_name(waka_info.get("username")).lstrip("@")
+                waka_name = clean_display_name(waka_info.get("display_name"))
+                waka_display = waka_username or waka_name
             except Exception:
                 waka_display = ""
     waka_ok = bool(waka_info.get("profile_ok"))
@@ -76,7 +77,7 @@ def get_bindings_settings(plugin: Any) -> list[Any]:
         _service_section(
             title=t("section_github"),
             link_row=Text(text=t("link_action"), icon="msg_link2", link_alias=Keys.link_github, accent=True, on_click=plugin.link_github),
-            bound_display=f"@{bound}" if bound else "",
+            bound_display=bound,
             is_bound=bool(bound),
             on_unlink=getattr(plugin, "unlink_github", None),
             unlink_alias=Keys.unlink_github,

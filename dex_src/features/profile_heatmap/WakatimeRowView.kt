@@ -38,6 +38,7 @@ class WakatimeRowView(context: Context) : ContributionCardView(context) {
     private val dotRect = RectF()
 
     private var wakaId: String = ""
+    private var displayName: String = ""
     private var totalText: String = ""
     private var dailyText: String = ""
     private var langs: List<LangChip> = emptyList()
@@ -64,6 +65,7 @@ class WakatimeRowView(context: Context) : ContributionCardView(context) {
         display: String = "both",
         wakaId: String = "",
         needsDivider: Boolean = false,
+        displayName: String = "",
     ) {
         if (host != null) this.host = host
         prepareForBind(host, cardKind)
@@ -75,6 +77,7 @@ class WakatimeRowView(context: Context) : ContributionCardView(context) {
         val dataChanged = this.levels != levels || this.cols != cols || this.start != start || this.paletteSpec != spec
 
         this.login = login?.takeIf { it.isNotEmpty() }
+        this.displayName = singleLineName(displayName)
         this.wakaId = wakaId
         this.totalText = totalText
         this.dailyText = dailyText
@@ -115,7 +118,10 @@ class WakatimeRowView(context: Context) : ContributionCardView(context) {
 
     override fun gridVisible(): Boolean = shouldShowGrid()
 
-    override fun titleText(): String = login?.takeIf { it.isNotEmpty() } ?: "WakaTime"
+    override fun titleText(): String =
+        login?.takeIf { it.isNotEmpty() } ?: displayName.takeIf { it.isNotEmpty() } ?: "WakaTime"
+
+    override fun secondaryTitleText(): String = displayName
 
     override fun rightHeaderText(): String = if (shouldShowGrid()) totalText else ""
 

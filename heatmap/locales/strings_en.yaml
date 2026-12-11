@@ -4,13 +4,13 @@ description: "Contributions from GitHub in Telegram profiles."
 # tos
 tos_header: "Agreement"
 tos_text: |-
-  The plugin links your Telegram profile to GitHub and WakaTime to show activity cards. It fetches the GitHub graph and public WakaTime stats directly from those services.
+  The plugin links your Telegram profile to GitHub and WakaTime to show activity cards. It fetches graphs, public stats, and profile names directly from those services.
 
   The bot's database stores your Telegram ID as an HMAC, GitHub login, public WakaTime UUID, GitHub link date, and appearance preferences. The login, UUID, and preferences are encrypted. The bot also keeps temporary per-Telegram-ID rate counters and response caches in memory.
 
   Any bot user can look up your GitHub login, WakaTime UUID, and appearance preferences using your Telegram ID. This is a public directory of bindings, not a private setting. If you do not want to disclose this connection, do not link your accounts.
 
-  Both services use OAuth in an external browser. You have 15 minutes to approve access. The OAuth Worker on Cloudflare exchanges the code for a token, checks the account, and tries to revoke the token. The token is not written to storage or sent to the bot, plugin, or Telegram. The bot receives the verified login or UUID. The WakaTime card shows public hours and languages, with the username or display name in its header.
+  Both services use OAuth in an external browser. You have 15 minutes to approve access. The OAuth Worker on Cloudflare exchanges the code for a token, checks the account, and tries to revoke the token. The token is not written to storage or sent to the bot, plugin, or Telegram. The bot receives the verified login or UUID. The WakaTime card shows public hours and languages, with the username and display name in its header when available.
 
   Bot logs record the command type, outcome, and processing time. The bot also saves combined command and outcome counts and total processing time for each run. On a clean shutdown, it saves the number of profiles with bindings too. Two services linked by one user count as one profile. These counters contain no Telegram IDs, query text, logins, or UUIDs.
 

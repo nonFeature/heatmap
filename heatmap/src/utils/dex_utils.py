@@ -72,10 +72,10 @@ def describe_res_layout() -> str:
 
 SIG_LOAD = ("java.lang.ClassLoader",)
 SIG_UNLOAD = ()
-SIG_SET_HEATMAP = ("java.lang.String",) * 9
+SIG_SET_HEATMAP = ("java.lang.String",) * 10
 SIG_CLEAR_HEATMAP = ("java.lang.String",)
 SIG_SET_VIEW_MODE = ("java.lang.String", "java.lang.String")
-SIG_SET_WAKATIME = ("java.lang.String",) * 11
+SIG_SET_WAKATIME = ("java.lang.String",) * 12
 SIG_CLEAR_WAKATIME = ("java.lang.String",)
 SIG_SET_CARD_ORDER = ("java.lang.String",)
 SIG_SET_PROFILE_PREFS = ("java.lang.String",) * 7
@@ -262,6 +262,7 @@ class NativeBridge:
         caption: str = "",
         start: str = "",
         view: str = VIEW_DEFAULT,
+        display_name: str = "",
     ) -> None:
         if not self.is_loaded():
             self._log_once("set-skip", "set_heatmap skipped: not loaded")
@@ -280,6 +281,7 @@ class NativeBridge:
                     str(caption),
                     str(start),
                     str(view),
+                    str(display_name),
                 ),
             )
         except Exception as exc:
@@ -316,6 +318,7 @@ class NativeBridge:
         palette: str = "",
         view: str = VIEW_DEFAULT,
         waka_id: str = "",
+        display_name: str = "",
     ) -> None:
         if not self.is_loaded():
             self._log_once("set-waka-skip", "set_wakatime skipped: not loaded")
@@ -336,6 +339,7 @@ class NativeBridge:
                     str(palette),
                     str(view),
                     str(waka_id),
+                    str(display_name),
                 ),
             )
         except Exception as exc:

@@ -71,6 +71,7 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
     protected val headerHeight = maxOf(dp(18f), titleSize * 1.32f)
 
     private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val secondaryTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val iconRect = RectF()
     private val captionPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -174,6 +175,25 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
 
     /** Заголовок шапки; null/пустой — не рисуется. */
     protected abstract fun titleText(): String?
+
+    /** Отображаемое имя рядом с логином; пустое — только основной заголовок. */
+    protected open fun secondaryTitleText(): String = ""
+
+    /** Имена из публичного профиля не должны создавать многострочную шапку. */
+    protected fun singleLineName(raw: String): String {
+        val result = StringBuilder(raw.length)
+        var pendingSpace = false
+        for (char in raw) {
+            if (char.isWhitespace()) {
+                pendingSpace = result.isNotEmpty()
+            } else {
+                if (pendingSpace) result.append(' ')
+                result.append(char)
+                pendingSpace = false
+            }
+        }
+        return result.toString()
+    }
 
     /** Подпись справа в шапке; пустая — не рисуется. */
     protected abstract fun rightHeaderText(): String
@@ -713,6 +733,21 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
             val label = TextUtils.ellipsize(title, titlePaint, maxTitleW, TextUtils.TruncateAt.END)
             if (label.isNotEmpty()) {
                 canvas.drawText(label, 0, label.length, padX + iconW, baseline, titlePaint)
+                val secondary = singleLineName(secondaryTitleText())
+                if (secondary.isNotEmpty() && !secondary.equals(title.trim(), ignoreCase = true)) {
+                    secondaryTitlePaint.typeface = Typeface.DEFAULT
+                    secondaryTitlePaint.textSize = titleSize
+                    secondaryTitlePaint.color = secondaryOrGray()
+                    secondaryTitlePaint.alpha = (Color.alpha(secondaryTitlePaint.color) * 0.6f).roundToInt()
+                    secondaryTitlePaint.textAlign = Paint.Align.LEFT
+                    val titleW = titlePaint.measureText(label, 0, label.length)
+                    val gap = dp(6f)
+                    val remaining = (maxTitleW - titleW - gap).coerceAtLeast(0f)
+                    val name = TextUtils.ellipsize(secondary, secondaryTitlePaint, remaining, TextUtils.TruncateAt.END)
+                    if (name.isNotEmpty()) {
+                        canvas.drawText(name, 0, name.length, padX + iconW + titleW + gap, baseline, secondaryTitlePaint)
+                    }
+                }
             }
         }
     }

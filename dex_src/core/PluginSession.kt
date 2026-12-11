@@ -44,8 +44,9 @@ class PluginSession {
         caption: String,
         start: String,
         view: String,
+        displayName: String,
     ) {
-        ProfileCardsHook.setHeatmap(dialogId, login, cols, levels, total, palette, caption, start, view)
+        ProfileCardsHook.setHeatmap(dialogId, login, cols, levels, total, palette, caption, start, view, displayName)
     }
 
     fun clearHeatmap(dialogId: String) {
@@ -68,8 +69,9 @@ class PluginSession {
         palette: String,
         view: String,
         wakaId: String,
+        displayName: String,
     ) {
-        ProfileCardsHook.setWakatime(dialogId, login, totalText, dailyText, langs, cols, levels, start, palette, view, wakaId)
+        ProfileCardsHook.setWakatime(dialogId, login, totalText, dailyText, langs, cols, levels, start, palette, view, wakaId, displayName)
     }
 
     fun clearWakatime(dialogId: String) {
