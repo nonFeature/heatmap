@@ -4,21 +4,13 @@ description: "Contributions from GitHub in Telegram profiles."
 # tos
 tos_header: "Agreement"
 tos_text: |-
-  The plugin links your Telegram profile to GitHub and WakaTime to show activity cards. It fetches graphs, public stats, and profile names directly from those services.
+  The plugin shows public GitHub and WakaTime activity in Telegram.
 
-  The bot's database stores your Telegram ID as an HMAC, GitHub login, public WakaTime UUID, GitHub link date, and appearance preferences. The login, UUID, and preferences are encrypted. The bot also keeps temporary per-Telegram-ID rate counters and response caches in memory.
+  The bot stores your account links and appearance preferences. Any bot user can retrieve them using your Telegram ID. Linking takes place in your browser; access tokens are not stored or sent to the bot or plugin.
 
-  Any bot user can look up your GitHub login, WakaTime UUID, and appearance preferences using your Telegram ID. This is a public directory of bindings, not a private setting. If you do not want to disclose this connection, do not link your accounts.
+  You can unlink services in settings. To delete your record entirely, reset appearance preferences and unlink both services. Data already loaded may remain cached.
 
-  Both services use OAuth in an external browser. You have 15 minutes to approve access. The OAuth Worker on Cloudflare exchanges the code for a token, checks the account, and tries to revoke the token. The token is not written to storage or sent to the bot, plugin, or Telegram. The bot receives the verified login or UUID. The WakaTime card shows public hours and languages, with the username and display name in its header when available.
-
-  Bot logs record the command type, outcome, and processing time. The bot also saves combined command and outcome counts and total processing time for each run. On a clean shutdown, it saves the number of profiles with bindings too. Two services linked by one user count as one profile. These counters contain no Telegram IDs, query text, logins, or UUIDs.
-
-  You can unlink GitHub and WakaTime separately. The bot removes that binding but keeps the other service and appearance preferences. To remove the database record entirely, reset your appearance preferences first and unlink both services. This does not erase data already loaded into clients' caches.
-
-  If you verify the same GitHub or WakaTime account from another Telegram account, the binding moves to it. The old profile keeps its other service and appearance preferences. A GitHub login can change hands after an account is renamed or deleted, so the card may end up showing someone else's graph.
-
-  The plugin is not affiliated with Telegram, GitHub, or WakaTime. It comes without guarantees: the bot may become unavailable, and data may be lost.
+  The plugin is not affiliated with Telegram, GitHub, or WakaTime. Errors and data loss are possible.
 tos_open: "Agreement"
 tos_accept: "Accept"
 tos_close: "Got it"
