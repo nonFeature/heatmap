@@ -24,6 +24,12 @@ tos_accept: "Принять"
 tos_close: "Понятно"
 
 # главная настроек
+settings_header: "Настройки"
+other_header: "Прочее"
+settings_sources: "Исходный код"
+source_plugin: "Плагин"
+source_bot: "Бот"
+source_worker: "OAuth Worker"
 settings_bindings: "Аккаунты и привязки"
 settings_appearance: "Оформление"
 link_check: "Проверить привязку"

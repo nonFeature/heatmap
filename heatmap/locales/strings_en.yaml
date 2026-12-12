@@ -24,6 +24,12 @@ tos_accept: "Accept"
 tos_close: "Got it"
 
 # settings root
+settings_header: "Settings"
+other_header: "Other"
+settings_sources: "Source code"
+source_plugin: "Plugin"
+source_bot: "Bot"
+source_worker: "OAuth Worker"
 settings_bindings: "Accounts & bindings"
 settings_appearance: "Appearance"
 link_check: "Check binding"

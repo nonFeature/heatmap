@@ -1,10 +1,11 @@
 from typing import Any
 
-from ui.settings import Divider, Header, Selector, Text
+from ui.settings import Divider, Header, Selector
 
 from ..methods import t
 from ..utils.dex_utils import CARD_ORDERS, PALETTES, VIEW_MODES, WAKA_DISPLAY_MODES
 from ..utils.github import clean_display_name
+from .settings_icons import Text
 
 
 class Keys:
@@ -22,8 +23,11 @@ class Keys:
 
     page_bindings = "heatmap_bindings"
     page_appearance = "heatmap_appearance"
+    page_sources = "heatmap_sources"
+    source_plugin = "heatmap_source_plugin"
+    source_bot = "heatmap_source_bot"
+    source_worker = "heatmap_source_worker"
     action_check = "heatmap_check"
-    action_refresh = "heatmap_refresh"
     action_tos = "heatmap_tos"
     action_cache = "heatmap_cache"
     action_reset = "heatmap_reset"
@@ -219,10 +223,34 @@ def get_appearance_settings(plugin: Any) -> list[Any]:
     return rows
 
 
+def get_sources_settings(plugin: Any) -> list[Any]:
+    return [
+        Text(
+            text=t("source_plugin"),
+            icon="msg_plugins",
+            link_alias=Keys.source_plugin,
+            on_click=lambda _view, **_kwargs: plugin._open_card_url("https://github.com/nonFeature/heatmap"),
+        ),
+        Text(
+            text=t("source_bot"),
+            icon="msg_bot",
+            link_alias=Keys.source_bot,
+            on_click=lambda _view, **_kwargs: plugin._open_card_url("https://github.com/nonFeature/heatbot"),
+        ),
+        Text(
+            text=t("source_worker"),
+            icon="asset:svg/cw.svg",
+            link_alias=Keys.source_worker,
+            on_click=lambda _view, **_kwargs: plugin._open_card_url("https://github.com/nonFeature/heatbot-worker"),
+        ),
+    ]
+
+
 def get_settings_list(plugin: Any) -> list[Any]:
     bound = bool(str(plugin.get_setting(Keys.bound_login, "") or "").strip())
     waka_bound = bool(str(plugin.get_setting(Keys.waka_bound, "") or "").strip())
     rows: list[Any] = [
+        Header(text=t("settings_header")),
         Text(
             text=t("settings_bindings"),
             icon="msg_contacts",
@@ -231,11 +259,12 @@ def get_settings_list(plugin: Any) -> list[Any]:
         ),
         Text(
             text=t("settings_appearance"),
-            icon="msg_media",
+            icon="msg_theme",
             link_alias=Keys.page_appearance,
             create_sub_fragment=lambda: get_appearance_settings(plugin),
         ),
         Divider(),
+        Header(text=t("other_header")),
     ]
     if bound or waka_bound:
         rows.append(
@@ -250,13 +279,11 @@ def get_settings_list(plugin: Any) -> list[Any]:
     rows.extend(
         [
             Text(
-                text=t("refresh_action"),
-                icon="msg_retry",
-                link_alias=Keys.action_refresh,
-                accent=True,
-                on_click=plugin.force_refresh,
+                text=t("settings_sources"),
+                icon="asset:svg/gh.svg",
+                link_alias=Keys.page_sources,
+                create_sub_fragment=lambda: get_sources_settings(plugin),
             ),
-            Divider(),
             Text(text=t("tos_open"), icon="msg_log", link_alias=Keys.action_tos, on_click=plugin.open_tos),
             Text(text=t("clear_cache"), icon="msg_delete", link_alias=Keys.action_cache, on_click=plugin.clear_cache, red=True),
         ]

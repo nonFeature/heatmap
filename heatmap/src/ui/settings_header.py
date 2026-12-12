@@ -6,6 +6,7 @@ from base_plugin import MethodHook
 from hook_utils import find_class, get_private_field
 
 from ..utils.log_utils import log_once
+from .settings_icons import apply_asset_icons
 
 
 def _set_header_icon(image_view: Any, icon_spec: str) -> None:
@@ -153,6 +154,7 @@ class _SettingsHeaderHook(MethodHook):
             plugin_obj = get_private_field(activity, "plugin")
             if not plugin_obj or str(plugin_obj.getId()) != self._plugin_id:
                 return
+            apply_asset_icons(items, plugin)
             if get_private_field(activity, "createSubFragmentCallback") is not None:
                 return
             header = _create_header(activity.getContext(), self._name, self._icon, self._description)
