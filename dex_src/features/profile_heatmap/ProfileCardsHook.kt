@@ -1099,6 +1099,13 @@ object ProfileCardsHook {
     @JvmStatic
     @JvmOverloads
     fun isDebugProfileColors(host: Any? = null): Boolean {
+        val provider = resourcesProviderOf(host)
+        if (provider != null) {
+            try {
+                val tinted = ReflectionCache.getMethod(provider.javaClass, "isTinted")?.invoke(provider) as? Boolean
+                if (tinted != null) return tinted
+            } catch (_: Throwable) {}
+        }
         val loader = classLoader ?: return false
         val cls = ReflectionCache.findClass("com.exteragram.messenger.debug.DebugConfig", loader) ?: return false
         val method = ReflectionCache.getMethod(cls, "getProfileColorDesign") ?: return false

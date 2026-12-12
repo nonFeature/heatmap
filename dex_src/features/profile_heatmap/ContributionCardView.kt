@@ -843,8 +843,9 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
         private fun resolveThemePaletteInternal(host: Any?, fallbackSpec: String?): IntArray {
             val rawSpec = fallbackSpec?.trim().orEmpty()
             val spec = rawSpec.lowercase()
+            val forceMonochrome = ProfileCardsHook.isDebugProfileColors(host)
             // Старый формат — готовые пять цветов.
-            if (spec.startsWith("#")) return parsePalette(rawSpec)
+            if (spec.startsWith("#") && !forceMonochrome) return parsePalette(rawSpec)
             val bgRaw = ProfileCardsHook.themeColor("key_windowBackgroundWhite", host)
             val fgRaw = ProfileCardsHook.themeColor("key_windowBackgroundWhiteBlackText", host)
             val themeAccentRaw = ProfileCardsHook.themeColor("key_featuredStickers_addButton", host)
@@ -854,7 +855,7 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
             }
             // В дебажном Profile color design весь профиль залит peer-цветом;
             // цветные клетки сливаются, поэтому принудительно держим монохром.
-            if (ProfileCardsHook.isDebugProfileColors(host)) {
+            if (forceMonochrome) {
                 val bg = Color.rgb(Color.red(bgRaw), Color.green(bgRaw), Color.blue(bgRaw))
                 val fg = compositeOver(fgRaw, bg)
                 return IntArray(6) { idx -> mixRgb(bg, fg, if (idx == 0) 0.08f else idx / 5f) }
