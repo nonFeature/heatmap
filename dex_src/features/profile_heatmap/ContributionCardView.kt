@@ -8,6 +8,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.PointF
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
@@ -408,14 +409,43 @@ abstract class ContributionCardView(context: Context) : FrameLayout(context) {
 
     override fun dispatchSetPressed(pressed: Boolean) {}
 
+    private fun inScrollableGrid(x: Float, y: Float): Boolean =
+        scroll.visibility == VISIBLE && x >= scroll.left && x < scroll.right &&
+            y >= scroll.top && y < scroll.bottom && scroll.canScroll()
+
+    // RecyclerListView starts its selector on DOWN, before it knows whether this is a swipe.
+    internal fun deferGridRipple(x: Float, y: Float): Boolean {
+        if (!inScrollableGrid(x, y)) return false
+        scroll.pendingPress = PointF(x, y)
+        return true
+    }
+
+    private val releaseGridPress = Runnable { editAnchor.isPressed = false }
+
+    internal fun showGridRipple(longPress: Boolean = false) {
+        val point = scroll.pendingPress ?: return
+        if (!longPress && !scroll.tapCompleted) return
+        scroll.pendingPress = null
+        scroll.tapCompleted = false
+        if (!isAttachedToWindow) return
+        // The non-clickable anchor covers the row and is clipped by the profile section.
+        val selector = ProfileCardsHook.gridSelector(host) ?: return
+        editAnchor.background = selector
+        selector.setHotspot(point.x, point.y)
+        editAnchor.isPressed = true
+        editAnchor.postDelayed(releaseGridPress, ViewConfiguration.getPressedStateDuration().toLong())
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         // RecyclerListViewItemClickListener probes clickable rows on ACTION_DOWN with eventTime==0 && downTime==0
         // and local (x, y). Only claim the touch when stopping an active fling so tapping a moving strip stops it.
         if (event.actionMasked == MotionEvent.ACTION_DOWN && event.eventTime == 0L && event.downTime == 0L) {
-            val inScroll = scroll.visibility == VISIBLE &&
-                event.x >= scroll.left && event.x <= scroll.right &&
-                event.y >= scroll.top && event.y <= scroll.bottom
-            return inScroll && scroll.canScroll() && scroll.isActivelyFlinging()
+            scroll.pendingPress = null
+            if (editAnchor.isPressed) {
+                editAnchor.removeCallbacks(releaseGridPress)
+                editAnchor.isPressed = false
+            }
+            return inScrollableGrid(event.x, event.y) && scroll.isActivelyFlinging()
         }
         return false
     }
@@ -1048,6 +1078,8 @@ class ContributionScrollView(
     private var downY = 0f
     private var draggingHorizontally = false
     private var ignoringUntilUp = false
+    internal var pendingPress: PointF? = null
+    internal var tapCompleted = false
     private var pendingScrollToken = 0
 
     init {
@@ -1067,6 +1099,8 @@ class ContributionScrollView(
         flinging && (SystemClock.uptimeMillis() - lastFlingFrameUptimeMs < 48L)
 
     fun cancelTouch() {
+        pendingPress = null
+        tapCompleted = false
         draggingHorizontally = false
         ignoringUntilUp = true
         val now = SystemClock.uptimeMillis()
@@ -1149,6 +1183,8 @@ class ContributionScrollView(
     }
 
     fun cancelPendingScroll() {
+        pendingPress = null
+        tapCompleted = false
         pendingScrollToken++
         flinging = false
     }
@@ -1209,6 +1245,7 @@ class ContributionScrollView(
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 flinging = false
+                tapCompleted = false
                 downX = ev.x
                 downY = ev.y
                 draggingHorizontally = false
@@ -1220,6 +1257,7 @@ class ContributionScrollView(
                 if (!draggingHorizontally) {
                     val dx = abs(ev.x - downX)
                     val dy = abs(ev.y - downY)
+                    if (dx > touchSlop || dy > touchSlop) pendingPress = null
                     if (dy > touchSlop && dy > dx * 1.15f) {
                         ignoringUntilUp = true
                         val cancel = MotionEvent.obtain(ev)
@@ -1238,6 +1276,12 @@ class ContributionScrollView(
                 return super.onTouchEvent(ev)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                    pendingPress = null
+                    tapCompleted = false
+                } else {
+                    tapCompleted = pendingPress != null
+                }
                 val wasIgnoring = ignoringUntilUp
                 draggingHorizontally = false
                 ignoringUntilUp = false

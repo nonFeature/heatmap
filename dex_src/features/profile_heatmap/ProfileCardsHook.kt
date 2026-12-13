@@ -3,6 +3,7 @@ package non.feature.heatmap.profile
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.util.SparseIntArray
 import android.os.Handler
@@ -790,6 +791,18 @@ object ProfileCardsHook {
 
     /** Caller holds listenerAttachLock. True once a long-press listener exists on this list. */
     private fun attachListListenersLocked(listView: ViewGroup): Boolean {
+        // ProfileActivity overrides this on its list subclass. Leave gesture detection to the list.
+        val listClass = listView.javaClass
+        if (synchronized(hookedListenerClasses) { hookedListenerClasses.add(listClass) }) {
+            hook(listClass, "canHighlightChildAt", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val card = param.args.getOrNull(0) as? ContributionCardView ?: return
+                    val x = param.args.getOrNull(1) as? Float ?: return
+                    val y = param.args.getOrNull(2) as? Float ?: return
+                    if (param.result == true && card.deferGridRipple(x, y)) param.result = false
+                }
+            }, localUnhooks)
+        }
         var hasLongListener = false
         for (fieldName in arrayOf(
             "onItemClickListener",
@@ -812,6 +825,7 @@ object ProfileCardsHook {
                     val isLong = (param.method as? Method)?.returnType == Boolean::class.javaPrimitiveType
                     when (view) {
                         is ContributionCardView -> {
+                            view.showGridRipple(isLong)
                             if (isLong) {
                                 param.result = view.onCardLongClick()
                             } else {
@@ -1000,6 +1014,18 @@ object ProfileCardsHook {
             } catch (t: Throwable) {
                 PluginLog.logOnce("waka-color-err", "refreshThemeColors: ${t.javaClass.simpleName}")
             }
+        }
+    }
+
+    internal fun gridSelector(host: Any?): Drawable? {
+        val theme = themeClass ?: return null
+        return try {
+            val color = themeColor("key_settings_listSelector", host)
+            ReflectionCache.getMethod(theme, "getSelectorDrawable", Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
+                ?.invoke(null, color, false) as? Drawable
+        } catch (t: Throwable) {
+            PluginLog.logOnce("grid-selector", "gridSelector: ${t.javaClass.simpleName}")
+            null
         }
     }
 
