@@ -1,6 +1,7 @@
 import threading
 import time
 from collections.abc import Callable
+from functools import cached_property
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -40,6 +41,7 @@ REFRESH_INTERVAL = 600
 ROWS = 7
 NO_DAY = "."
 LINK_POLL_INTERVAL = 5.0
+LINK_POLL_MAX_INTERVAL = 30.0
 LINK_POLL_TIMEOUT = 15 * 60
 FAIL_BACKOFF = 600
 PREFS_SYNC_DELAY = 3.0
@@ -130,6 +132,41 @@ class HeatmapConfig:
         self.wk_palette: str = PALETTES[0]
 
 
+class _SelfProbe:
+    def __init__(self, context: tuple[int, int, int], source: str) -> None:
+        self.context = context
+        self.sources = {source}
+
+
+class _LinkStop:
+    def __init__(self, context: tuple[int, int, int]) -> None:
+        self.context = context
+        self.browser_open = False
+        self._stopped = False
+        self._signal = threading.Event()
+
+    def set(self) -> None:
+        self._stopped = True
+        self._signal.set()
+
+    def is_set(self) -> bool:
+        return self._stopped
+
+    def resume(self) -> None:
+        if self.browser_open:
+            self.browser_open = False
+            self._signal.set()
+
+    def wait(self, delay: float) -> bool:
+        return self._signal.wait(delay)
+
+    def take_resume(self) -> bool:
+        if not self._signal.is_set():
+            return False
+        self._signal.clear()
+        return True
+
+
 class GitHubHeatmapPlugin(BasePlugin):
     pending_link: PendingLink | None = None
     _link_url: bytearray | None = None
@@ -150,6 +187,7 @@ class GitHubHeatmapPlugin(BasePlugin):
         self.waka_lookup = Cache()
         self.prefs_lookup = Cache()
         self.info_inflight: set[int] = set()
+        self._self_probe: _SelfProbe | None = None
         self._prefs_sync_lock = threading.Lock()
         self._prefs_sync_seq = 0
         self._prefs_sync_timer: Any = None
@@ -161,7 +199,7 @@ class GitHubHeatmapPlugin(BasePlugin):
         self.waka_pending: dict[str, set[int]] = {}
         self._gh_failed: dict[str, float] = {}
         self._waka_failed: dict[str, float] = {}
-        self._link_stop: threading.Event | None = None
+        self._link_stop: _LinkStop | None = None
 
         self._tos_dialog: Any = None
         self._last_username: str | None = None
@@ -638,7 +676,9 @@ class GitHubHeatmapPlugin(BasePlugin):
             account = self._active_account
         if account is None:
             account = self._current_account()
-        own = dialog_id == self._safe_current_user_id(account)
+        own = dialog_id == self._safe_current_user_id(account) and account == self._current_account()
+        if own and not self._binding_context_ok((self._generation, account, dialog_id)):
+            return
         need_gh = self.lookup.get(dialog_id) is False
         need_wk = self.waka_lookup.get(dialog_id) is False
         need_prefs = self.prefs_lookup.get(dialog_id) is False
@@ -685,6 +725,9 @@ class GitHubHeatmapPlugin(BasePlugin):
                         need_prefs = False
         if not (need_gh or need_wk or need_prefs):
             return
+        if own:
+            self._probe_self((self._generation, account, dialog_id), "lookup")
+            return
         with self._state_lock:
             if dialog_id in self.info_inflight:
                 return
@@ -711,16 +754,6 @@ class GitHubHeatmapPlugin(BasePlugin):
                 self.lookup.put(dialog_id, None)
                 self.waka_lookup.put(dialog_id, None)
                 self.prefs_lookup.put(dialog_id, None)
-                run_on_ui_thread(
-                    lambda: self._apply_remote_account_config_if_current(
-                        generation,
-                        int(account) if account is not None else self._current_account(),
-                        dialog_id,
-                        None,
-                        None,
-                        None,
-                    )
-                )
                 return
             result = parse_info(answer)
             if kind != "info" or result is None:
@@ -732,13 +765,7 @@ class GitHubHeatmapPlugin(BasePlugin):
             self.lookup.put(dialog_id, gh_login)
             self.waka_lookup.put(dialog_id, waka_id)
             self.prefs_lookup.put(dialog_id, prefs)
-            if kind == "info":
-                self.store.remember_binding(dialog_id, gh=gh_login, wk=waka_id, prefs=prefs)
-                if own:
-                    if gh_login and not clean_login(str(self.get_setting(Keys.bound_login, "") or "")):
-                        self._set_bound(gh_login)
-                    if waka_id and not clean_waka_id(str(self.get_setting(Keys.waka_bound, "") or "")):
-                        self._set_waka_bound(waka_id)
+            self.store.remember_binding(dialog_id, gh=gh_login, wk=waka_id, prefs=prefs)
             if prefs:
                 parsed = parse_prefs(prefs)
                 if parsed:
@@ -1213,17 +1240,18 @@ class GitHubHeatmapPlugin(BasePlugin):
             self._toast(t("link_err_tos"), error=True)
             run_on_ui_thread(self.open_tos)
             return
-        if self._link_stop is not None:
-            stale = time.time() - getattr(self, "_link_started", 0.0) > LINK_POLL_TIMEOUT + 60
-            if not stale:
+        previous = self._link_stop
+        if previous is not None:
+            if self._link_context_ok(previous, previous.context) and time.time() < self._link_started + LINK_POLL_TIMEOUT:
                 self._toast(t("link_pending"), error=False)
                 return
             self._stop_link()
-        stop = threading.Event()
-        self._link_stop = stop
-        self._link_started = time.time()
-        self._toast(t("link_started"), error=False)
         context = self._binding_context()
+        stop = _LinkStop(context)
+        self._link_started = time.time()
+        self._link_stop = stop
+        self._self_probe = None  # Retire even a response already queued on the UI thread.
+        self._toast(t("link_started"), error=False)
         threading.Thread(target=self._link_worker, args=(stop, provider, context), daemon=True).start()
 
     def _set_pending_link(self, pending: PendingLink | None, url: bytearray | None = None) -> None:
@@ -1250,30 +1278,44 @@ class GitHubHeatmapPlugin(BasePlugin):
             self._link_stop = None
         self._set_pending_link(None)
 
-    def _show_link_actions(self, stop: threading.Event, provider: str, context: tuple[int, int, int], url: bytearray | None = None) -> None:
+    def _show_link_actions(self, stop: _LinkStop, provider: str, context: tuple[int, int, int], url: bytearray | None = None) -> None:
         if not self._link_context_ok(stop, context):
             return
 
         deadline = getattr(self, "_link_started", time.time()) + LINK_POLL_TIMEOUT
+        if time.time() >= deadline:
+            return
 
         def can_reopen() -> bool:
             return self._link_context_ok(stop, context) and time.time() < deadline
 
         def reopen(*_args: Any, **_kwargs: Any) -> None:
             if can_reopen() and self._link_url:
+                stop.browser_open = True
                 self._open_url(self._link_url, guard=can_reopen)
 
         def cancel(*_args: Any, **_kwargs: Any) -> None:
             if not self._link_context_ok(stop, context):
                 return
             # Retire the polling worker and its queued UI callbacks before sending cancel.
-            cancel_stop = threading.Event()
+            cancel_stop = _LinkStop(context)
             self._link_stop = cancel_stop
             stop.set()
             self._set_pending_link(PendingLink(provider))
             threading.Thread(target=self._link_worker, args=(cancel_stop, provider, context, True), daemon=True).start()
 
+        stop.browser_open = bool(url)
         self._set_pending_link(PendingLink(provider, reopen if url else None, cancel), url)
+
+    def on_app_event(self, event_type: Any) -> None:
+        event = getattr(event_type, "value", event_type)
+        stop = self._link_stop
+        if stop is None or not self._link_url or not self._link_context_ok(stop, stop.context):
+            return
+        if event == "app_pause":
+            stop.browser_open = True
+        elif event == "app_resume" and time.time() < self._link_started + LINK_POLL_TIMEOUT:
+            stop.resume()
 
     def unlink_github(self, *_args: Any, **_kwargs: Any) -> None:
         context = self._binding_context()
@@ -1296,7 +1338,7 @@ class GitHubHeatmapPlugin(BasePlugin):
             return False
         return account == self._current_account() and user_id == self._safe_current_user_id(account)
 
-    def _link_worker(self, stop: threading.Event, provider: str, context: tuple[int, int, int], cancel: bool = False) -> None:
+    def _link_worker(self, stop: _LinkStop, provider: str, context: tuple[int, int, int], cancel: bool = False) -> None:
         try:
             if cancel:
                 self._cancel_link(stop, provider, context)
@@ -1316,7 +1358,7 @@ class GitHubHeatmapPlugin(BasePlugin):
 
                 run_on_ui_thread(clear_stale)
 
-    def _link_context_ok(self, stop: threading.Event, context: tuple[int, int, int]) -> bool:
+    def _link_context_ok(self, stop: _LinkStop, context: tuple[int, int, int]) -> bool:
         return self._link_stop is stop and not stop.is_set() and self._binding_context_ok(context)
 
     @staticmethod
@@ -1340,7 +1382,7 @@ class GitHubHeatmapPlugin(BasePlugin):
             self._waka_stats.pop(waka_id, None)
         run_on_ui_thread(self._rerender)
 
-    def _link_flow(self, stop: threading.Event, provider: str, context: tuple[int, int, int]) -> None:
+    def _link_flow(self, stop: _LinkStop, provider: str, context: tuple[int, int, int]) -> None:
         _, account, _ = context
         if not self._link_context_ok(stop, context):
             return
@@ -1362,15 +1404,16 @@ class GitHubHeatmapPlugin(BasePlugin):
                 return
             url = bytearray(value, "utf-8")
             del answer, value
+            deadline = getattr(self, "_link_started", time.time()) + LINK_POLL_TIMEOUT
             run_on_ui_thread(lambda: self._show_link_actions(stop, provider, context, url))
-            self._open_url(url, guard=lambda: self._link_context_ok(stop, context))
+            self._open_url(url, guard=lambda: self._link_context_ok(stop, context) and time.time() < deadline)
         else:
             self._link_finish(stop, context, self._provider_error(provider, kind, value), error=True)
             return
 
         self._poll_link(stop, provider, context)
 
-    def _cancel_link(self, stop: threading.Event, provider: str, context: tuple[int, int, int]) -> None:
+    def _cancel_link(self, stop: _LinkStop, provider: str, context: tuple[int, int, int]) -> None:
         if not self._link_context_ok(stop, context):
             return
         command = "c" if provider == "github" else "cw"
@@ -1396,29 +1439,42 @@ class GitHubHeatmapPlugin(BasePlugin):
         run_on_ui_thread(retry)
         self._poll_link(stop, provider, context)
 
-    def _poll_link(self, stop: threading.Event, provider: str, context: tuple[int, int, int]) -> None:
+    def _poll_link(self, stop: _LinkStop, provider: str, context: tuple[int, int, int]) -> None:
         account = context[1]
         deadline = getattr(self, "_link_started", time.time()) + LINK_POLL_TIMEOUT
-        while self._link_context_ok(stop, context) and time.time() < deadline:
-            if stop.wait(LINK_POLL_INTERVAL):
-                return
+        delay = LINK_POLL_INTERVAL
+        retries = 0
+        while self._link_context_ok(stop, context):
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                break
+            resumed = stop.wait(min(delay, remaining))
             if not self._link_context_ok(stop, context):
                 return
             try:
-                answer = self._ask_for_account(f"u - {_nonce()}", account)
+                with self._self_requests.setdefault(context, threading.Lock()):
+                    if not self._link_context_ok(stop, context):
+                        return
+                    if time.time() >= deadline:
+                        break
+                    if (isinstance(stop, _LinkStop) and stop.take_resume()) or resumed:
+                        delay = LINK_POLL_INTERVAL
+                        retries = 0
+                    if retries:
+                        delay = min(delay * 2, LINK_POLL_MAX_INTERVAL)
+                    retries += 1
+                    answer = self._ask_for_account(f"u - {_nonce()}", account)
             except Exception as exc:
                 if not self._link_context_ok(stop, context):
                     return
                 log_once(self, "link-poll", str(exc))
                 continue
-            kind, value, _ = parse_answer(answer)
             if not self._link_context_ok(stop, context):
                 return
-            if kind == "pending":
-                continue
-            if kind == "err" and value == "ratelimit":
-                if stop.wait(LINK_POLL_INTERVAL):
-                    return
+            if time.time() >= deadline:
+                break
+            kind, value, _ = parse_answer(answer)
+            if kind == "pending" or (kind == "err" and value == "ratelimit"):
                 continue
             if kind == "info":
                 self._finish_link_info(stop, provider, context, answer)
@@ -1430,7 +1486,7 @@ class GitHubHeatmapPlugin(BasePlugin):
             return
         self._link_finish(stop, context, t("link_err_timeout"), error=True)
 
-    def _finish_link_info(self, stop: threading.Event, provider: str, context: tuple[int, int, int], answer: str) -> None:
+    def _finish_link_info(self, stop: _LinkStop, provider: str, context: tuple[int, int, int], answer: str) -> None:
         info = parse_info(answer)
         if provider == "github":
             login = clean_login(info[0]) if info is not None else ""
@@ -1480,6 +1536,8 @@ class GitHubHeatmapPlugin(BasePlugin):
             return
         user_id = context[2]
         kind, value, _ = parse_answer(answer)
+        if kind == "deleted" or (kind == "err" and value == "none"):
+            self._self_probe = None
         if provider == "wakatime":
             self.waka_lookup.clear()
             if kind == "deleted" or (kind == "err" and value == "none"):
@@ -1524,7 +1582,7 @@ class GitHubHeatmapPlugin(BasePlugin):
 
     def _link_finish(
         self,
-        stop: threading.Event,
+        stop: _LinkStop,
         context: tuple[int, int, int],
         message: str,
         error: bool = True,
@@ -1807,52 +1865,96 @@ class GitHubHeatmapPlugin(BasePlugin):
                 raise
             return ask(self.config.bot, query)
 
+    @cached_property
+    def _self_requests(self) -> dict[tuple[int, int, int], threading.Lock]:
+        return {}
+
     def _sync_account_profile(self, generation: int, account: int, user_id: int) -> None:
-        if not self._generation_ok(generation) or user_id <= 0:
+        self._probe_self((generation, account, user_id), "sync")
+
+    def _probe_self(self, context: tuple[int, int, int], source: str) -> None:
+        if not self._binding_context_ok(context):
             return
-        try:
-            answer = self._ask_for_account(f"u - {_nonce()}", account)
-        except Exception as exc:
-            log_once(self, "account-profile", str(exc))
-            return
-        if not self._generation_ok(generation):
-            return
-        if account != self._current_account() or user_id != self._safe_current_user_id(account):
-            return
-        kind = parse_answer(answer)[0]
-        if kind == "none":
-            self.lookup.put(user_id, None)
-            self.waka_lookup.put(user_id, None)
-            self.prefs_lookup.put(user_id, None)
-            self.store.remember_binding(user_id, gh="", wk="", prefs="")
-            run_on_ui_thread(
-                lambda: self._apply_remote_account_config_if_current(
-                    generation,
-                    account,
-                    user_id,
-                    None,
-                    None,
-                    None,
-                )
-            )
-            return
-        info = parse_info(answer)
-        if kind != "info" or info is None:
-            return
+        with self._state_lock:
+            if context != self._binding_context():
+                return
+            probe = self._self_probe
+            if probe is not None and probe.context == context:
+                probe.sources.add(source)
+                return
+            probe = _SelfProbe(context, source)
+            self._self_probe = probe
+            stop = self._link_stop
+            if stop is not None and stop.context == context and not stop.is_set() and time.time() < self._link_started + LINK_POLL_TIMEOUT:
+                self._self_probe = None
+                return
+
+        def release() -> None:
+            with self._state_lock:
+                if self._self_probe is probe:
+                    self._self_probe = None
+
+        def current() -> bool:
+            return self._self_probe is probe and self._binding_context_ok(context)
+
+        def work() -> None:
+            queued = False
+            try:
+                with self._self_requests.setdefault(context, threading.Lock()):
+                    if not current():
+                        return
+                    target = context[2] if source == "lookup" else "-"
+                    answer = self._ask_for_account(f"u {target} {_nonce()}", context[1])
+                info = parse_info(answer)
+                if info is None or not current():
+                    return
+
+                def apply() -> None:
+                    try:
+                        if current():
+                            self._apply_self_probe(probe, info, parse_answer(answer)[0] == "none")
+                    finally:
+                        release()
+
+                run_on_ui_thread(apply)
+                queued = True
+            except Exception as exc:
+                log_once(self, "account-profile", str(exc))
+            finally:
+                if not queued:
+                    release()
+
+        if source == "lookup":
+            threading.Thread(target=work, daemon=True).start()
+        else:
+            work()
+
+    def _apply_self_probe(self, probe: _SelfProbe, info: tuple[str | None, str | None, str | None], missing: bool) -> None:
+        generation, account, user_id = probe.context
         login = clean_login(info[0]) or None
         waka_id = clean_waka_id(info[1]) or None
         prefs = info[2] or None
-        self.store.remember_binding(user_id, gh=login, wk=waka_id, prefs=prefs)
-        run_on_ui_thread(
-            lambda: self._apply_remote_account_config_if_current(
-                generation,
-                account,
-                user_id,
-                login,
-                waka_id,
-                prefs,
-            )
-        )
+        self.lookup.put(user_id, login)
+        self.waka_lookup.put(user_id, waka_id)
+        self.prefs_lookup.put(user_id, prefs)
+        if "sync" in probe.sources or missing:
+            self.store.remember_binding(user_id, gh=login, wk=waka_id, prefs=prefs)
+            self._apply_remote_account_config_if_current(generation, account, user_id, login, waka_id, prefs)
+        elif "tos" in probe.sources:
+            if self.get_setting(Keys.prefs_customized, False):
+                prefs = None
+            self._apply_synced_profile(user_id, login or "", waka_id or "", prefs or "", generation)
+        else:
+            self.store.remember_binding(user_id, gh=login, wk=waka_id, prefs=prefs)
+            if login and not clean_login(str(self.get_setting(Keys.bound_login, "") or "")):
+                self._set_bound(login)
+            if waka_id and not clean_waka_id(str(self.get_setting(Keys.waka_bound, "") or "")):
+                self._set_waka_bound(waka_id)
+            parsed = parse_prefs(prefs or "")
+            if parsed:
+                self._apply_remote_prefs(user_id, parsed, generation)
+            if login or waka_id:
+                self._rerender()
 
     def prepare_account_switch(self, new_account: int) -> None:
         if not self._alive or new_account == self._active_account or new_account == self._switch_prepared_for:
@@ -1870,6 +1972,8 @@ class GitHubHeatmapPlugin(BasePlugin):
             self.inflight.clear()
             self.pending.clear()
             self.info_inflight.clear()
+            self._self_probe = None
+            self._self_requests.clear()
             self.lookup.clear()
             self.waka_lookup.clear()
             self.prefs_lookup.clear()
@@ -1916,30 +2020,8 @@ class GitHubHeatmapPlugin(BasePlugin):
     def _sync_existing_profile(self, generation: int) -> None:
         if not self._generation_ok(generation) or not self.config.tos_accepted:
             return
-        account = self._active_account
-        if account is None:
-            account = self._current_account()
-        my_id = self._active_user_id or self._safe_current_user_id(account)
-        found_login = ""
-        found_waka = ""
-        found_prefs = ""
-        found_info = False
-        if my_id > 0:
-            try:
-                answer = self._ask_for_account(f"u - {_nonce()}", account)
-                if parse_answer(answer)[0] == "info":
-                    found_info = True
-                    info = parse_info(answer)
-                    if info is not None:
-                        found_login = clean_login(info[0])
-                        found_waka = clean_waka_id(info[1])
-                        if not bool(self.get_setting(Keys.prefs_customized, False)) and info[2]:
-                            found_prefs = info[2]
-            except Exception as exc:
-                log_once(self, "tos-profile-check", str(exc))
-        if not self._generation_ok(generation) or account != self._current_account() or my_id != self._safe_current_user_id(account) or not found_info:
-            return
-        run_on_ui_thread(lambda: self._apply_synced_profile(my_id, found_login, found_waka, found_prefs, generation))
+        _, account, user_id = self._binding_context()
+        self._probe_self((generation, account, user_id), "tos")
 
     def _apply_synced_profile(
         self,
@@ -1986,6 +2068,8 @@ class GitHubHeatmapPlugin(BasePlugin):
             self.pending.clear()
             self.waka_lookup.clear()
             self.info_inflight.clear()
+            self._self_probe = None
+            self._self_requests.clear()
             self.prefs_lookup.clear()
             self.waka_stats_inflight.clear()
             self.waka_pending.clear()

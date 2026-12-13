@@ -122,15 +122,22 @@ def _send_sync(request: Any, timeout: float, account: int | None = None) -> Any:
 
     errors: list[str] = []
     token = 0
+    manager = None
+    get_client = getattr(client_utils, "get_client", None)
     try:
-        if account is None:
+        if callable(get_client):
+            # An unscoped send_request uses the selected slot, which can change during wait().
+            if account is None:
+                account = int(client_utils.get_selected_account())
+            token = int(get_client(int(account)).send_request(request, on_result) or 0)
+        elif account is None:
+            try:
+                manager = _connections_manager()
+            except Exception:
+                pass
             token = int(client_utils.send_request(request, on_result) or 0)
         else:
-            get_client = getattr(client_utils, "get_client", None)
-            if callable(get_client):
-                token = int(get_client(int(account)).send_request(request, on_result) or 0)
-            else:
-                token = int(client_utils.send_request(request, on_result, account=account) or 0)
+            token = int(client_utils.send_request(request, on_result, account=account) or 0)
     except Exception as exc:
         errors.append(f"send_request: {exc!r}")
     if not token:
@@ -145,6 +152,13 @@ def _send_sync(request: Any, timeout: float, account: int | None = None) -> Any:
         raise InlineError("; ".join(errors) or "request not sent")
 
     if not event.wait(timeout):
+        try:
+            if manager is None and account is not None:
+                manager = _connections_manager(account)
+            if manager is not None:
+                manager.cancelRequest(token, True)
+        except Exception:
+            pass
         raise InlineError("timeout")
     if holder["error"] is not None:
         raise InlineError(str(holder["error"]))
