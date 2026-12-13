@@ -131,6 +131,8 @@ class HeatmapConfig:
 
 
 class GitHubHeatmapPlugin(BasePlugin):
+    pending_link: tuple[str, Callable[..., None] | None] | None = None
+
     def __init__(self) -> None:
         super().__init__()
         self.config = HeatmapConfig()
@@ -1169,28 +1171,10 @@ class GitHubHeatmapPlugin(BasePlugin):
 
     def link_wakatime(self, *_args: Any, **_kwargs: Any) -> None:
         try:
-            self._link_wakatime()
+            self._start_link("wakatime")
         except Exception as exc:
             log_event(self, "waka-link", f"crash {type(exc).__name__}")
             self._toast(t("waka_err_generic"), error=True)
-
-    def _link_wakatime(self) -> None:
-        if not bool(self.get_setting(Keys.tos_accepted, False)):
-            self._toast(t("link_err_tos"), error=True)
-            run_on_ui_thread(self.open_tos)
-            return
-        if self._link_stop is not None:
-            stale = time.time() - getattr(self, "_link_started", 0.0) > LINK_POLL_TIMEOUT + 60
-            if not stale:
-                self._toast(t("link_pending"), error=False)
-                return
-            self._link_stop = None
-        stop = threading.Event()
-        self._link_stop = stop
-        self._link_started = time.time()
-        self._toast(t("link_started"), error=False)
-        context = self._binding_context()
-        threading.Thread(target=self._link_worker, args=(stop, "wakatime", context), daemon=True).start()
 
     def unlink_wakatime(self, *_args: Any, **_kwargs: Any) -> None:
         context = self._binding_context()
@@ -1203,6 +1187,7 @@ class GitHubHeatmapPlugin(BasePlugin):
         reason = value if kind == "err" else kind
         known = {
             "ratelimit": t("link_err_ratelimit"),
+            "already": t("link_err_already"),
             "wakatime": t("waka_err_net"),
             "disabled": t("link_err_disabled"),
             "expired": t("auth_err_expired"),
@@ -1217,12 +1202,12 @@ class GitHubHeatmapPlugin(BasePlugin):
 
     def link_github(self, *_args: Any, **_kwargs: Any) -> None:
         try:
-            self._link_github()
+            self._start_link("github")
         except Exception as exc:
             log_event(self, "link", f"crash {exc!r}")
             self._toast(t("link_err_generic"), error=True)
 
-    def _link_github(self) -> None:
+    def _start_link(self, provider: str) -> None:
         if not bool(self.get_setting(Keys.tos_accepted, False)):
             self._toast(t("link_err_tos"), error=True)
             run_on_ui_thread(self.open_tos)
@@ -1232,13 +1217,48 @@ class GitHubHeatmapPlugin(BasePlugin):
             if not stale:
                 self._toast(t("link_pending"), error=False)
                 return
-            self._link_stop = None
+            self._stop_link()
         stop = threading.Event()
         self._link_stop = stop
         self._link_started = time.time()
         self._toast(t("link_started"), error=False)
         context = self._binding_context()
-        threading.Thread(target=self._link_worker, args=(stop, "github", context), daemon=True).start()
+        threading.Thread(target=self._link_worker, args=(stop, provider, context), daemon=True).start()
+
+    def _set_pending_link(self, pending: tuple[str, Callable[..., None] | None] | None) -> None:
+        if self.pending_link == pending:
+            return
+        self.pending_link = pending
+        if not self._alive:
+            return
+        try:
+            controller = find_class("com.exteragram.messenger.plugins.PluginsController")
+            if controller is not None:
+                controller.getInstance().loadPluginSettings(__id__)
+        except Exception as exc:
+            log_once(self, "link-settings", str(exc))
+
+    def _stop_link(self) -> None:
+        if self._link_stop is not None:
+            self._link_stop.set()
+            self._link_stop = None
+        self._set_pending_link(None)
+
+    def _show_link_cancel(self, stop: threading.Event, provider: str, context: tuple[int, int, int]) -> None:
+        if not self._link_context_ok(stop, context):
+            return
+
+        def cancel(*_args: Any, **_kwargs: Any) -> None:
+            if not self._link_context_ok(stop, context):
+                return
+            # Retire the polling worker and its queued UI callbacks before sending cancel.
+            cancel_stop = threading.Event()
+            self._link_stop = cancel_stop
+            stop.set()
+            self._set_pending_link((provider, None))
+            threading.Thread(target=self._link_worker, args=(cancel_stop, provider, context, True), daemon=True).start()
+
+        self._set_pending_link((provider, cancel))
 
     def check_bindings(self, *_args: Any, **_kwargs: Any) -> None:
         context = self._binding_context()
@@ -1346,16 +1366,25 @@ class GitHubHeatmapPlugin(BasePlugin):
             return False
         return account == self._current_account() and user_id == self._safe_current_user_id(account)
 
-    def _link_worker(self, stop: threading.Event, provider: str, context: tuple[int, int, int]) -> None:
+    def _link_worker(self, stop: threading.Event, provider: str, context: tuple[int, int, int], cancel: bool = False) -> None:
         try:
-            self._link_flow(stop, provider, context)
+            if cancel:
+                self._cancel_link(stop, provider, context)
+            else:
+                self._link_flow(stop, provider, context)
         except Exception as exc:
             if self._link_context_ok(stop, context):
                 log_event(self, f"{provider}-link", f"failed {type(exc).__name__}")
                 self._link_finish(stop, context, t("auth_err_generic"), error=True)
         finally:
             if self._link_stop is stop and not self._link_context_ok(stop, context):
-                self._link_stop = None
+
+                def clear_stale() -> None:
+                    if self._link_stop is stop:
+                        self._link_stop = None
+                        self._set_pending_link(None)
+
+                run_on_ui_thread(clear_stale)
 
     def _link_context_ok(self, stop: threading.Event, context: tuple[int, int, int]) -> bool:
         return self._link_stop is stop and not stop.is_set() and self._binding_context_ok(context)
@@ -1401,19 +1430,43 @@ class GitHubHeatmapPlugin(BasePlugin):
             if answer != f"auth {value}" or not self._authorization_url_ok(provider, value):
                 self._link_finish(stop, context, self._provider_error(provider, "err", "invalid_response"), error=True)
                 return
+            run_on_ui_thread(lambda: self._show_link_cancel(stop, provider, context))
             self._open_url(value, guard=lambda: self._link_context_ok(stop, context))
-        elif provider == "wakatime" and kind == "wakatime":
-            waka_id = clean_waka_id(value)
-            if not waka_id:
-                self._link_finish(stop, context, t("auth_err_generic"), error=True)
-                return
-            self._link_finish(stop, context, t("waka_linked"), error=False, waka_id=waka_id)
-            return
         else:
             self._link_finish(stop, context, self._provider_error(provider, kind, value), error=True)
             return
 
-        deadline = time.time() + LINK_POLL_TIMEOUT
+        self._poll_link(stop, provider, context)
+
+    def _cancel_link(self, stop: threading.Event, provider: str, context: tuple[int, int, int]) -> None:
+        if not self._link_context_ok(stop, context):
+            return
+        command = "c" if provider == "github" else "cw"
+        try:
+            answer = self._ask_for_account(f"{command} {_nonce()}", context[1])
+        except Exception as exc:
+            log_event(self, f"{provider}-cancel", f"failed {type(exc).__name__}")
+            answer = ""
+        if not self._link_context_ok(stop, context):
+            return
+        if answer == "cancelled":
+            self._link_finish(stop, context, t("link_cancelled"), error=False)
+            return
+        if parse_answer(answer)[0] == "info":
+            self._finish_link_info(stop, provider, context, answer)
+            return
+
+        def retry() -> None:
+            if self._link_context_ok(stop, context):
+                self._show_link_cancel(stop, provider, context)
+                self._toast(t("link_cancel_failed"), error=True)
+
+        run_on_ui_thread(retry)
+        self._poll_link(stop, provider, context)
+
+    def _poll_link(self, stop: threading.Event, provider: str, context: tuple[int, int, int]) -> None:
+        account = context[1]
+        deadline = getattr(self, "_link_started", time.time()) + LINK_POLL_TIMEOUT
         while self._link_context_ok(stop, context) and time.time() < deadline:
             if stop.wait(LINK_POLL_INTERVAL):
                 return
@@ -1436,19 +1489,7 @@ class GitHubHeatmapPlugin(BasePlugin):
                     return
                 continue
             if kind == "info":
-                info = parse_info(answer)
-                if provider == "github":
-                    login = clean_login(info[0]) if info is not None else ""
-                    if not login:
-                        self._link_finish(stop, context, t("link_err_login"), error=True)
-                        return
-                    self._link_finish(stop, context, t("link_ok", login), error=False, login=login)
-                else:
-                    waka_id = clean_waka_id(info[1]) if info is not None else ""
-                    if not waka_id:
-                        self._link_finish(stop, context, t("auth_err_generic"), error=True)
-                        return
-                    self._link_finish(stop, context, t("waka_linked"), error=False, waka_id=waka_id)
+                self._finish_link_info(stop, provider, context, answer)
                 return
             if kind == "none":
                 self._link_finish(stop, context, t("link_err_none"), error=True)
@@ -1456,6 +1497,21 @@ class GitHubHeatmapPlugin(BasePlugin):
             self._link_finish(stop, context, self._provider_error(provider, kind, value), error=True)
             return
         self._link_finish(stop, context, t("link_err_timeout"), error=True)
+
+    def _finish_link_info(self, stop: threading.Event, provider: str, context: tuple[int, int, int], answer: str) -> None:
+        info = parse_info(answer)
+        if provider == "github":
+            login = clean_login(info[0]) if info is not None else ""
+            if not login:
+                self._link_finish(stop, context, t("link_err_login"), error=True)
+                return
+            self._link_finish(stop, context, t("link_ok", login), error=False, login=login)
+        else:
+            waka_id = clean_waka_id(info[1]) if info is not None else ""
+            if not waka_id:
+                self._link_finish(stop, context, t("auth_err_generic"), error=True)
+                return
+            self._link_finish(stop, context, t("waka_linked"), error=False, waka_id=waka_id)
 
     def _provider_error(self, provider: str, kind: str, value: str = "") -> str:
         if provider == "github":
@@ -1559,6 +1615,7 @@ class GitHubHeatmapPlugin(BasePlugin):
             if login:
                 self._rerender()
             self._link_stop = None
+            self._set_pending_link(None)
             self._toast(message, error)
 
         run_on_ui_thread(go)
@@ -1874,9 +1931,7 @@ class GitHubHeatmapPlugin(BasePlugin):
     def handle_account_switch(self, account: int) -> None:
         if not self._alive or account == self._active_account or account < 0:
             return
-        if self._link_stop is not None:
-            self._link_stop.set()
-            self._link_stop = None
+        self._stop_link()
         self._stop_autorefresh()
         with self._state_lock:
             self.inflight.clear()
@@ -1989,9 +2044,7 @@ class GitHubHeatmapPlugin(BasePlugin):
         self._stop_autorefresh()
         with self._prefs_sync_lock:
             self._prefs_sync_seq += 1
-        if self._link_stop is not None:
-            self._link_stop.set()
-            self._link_stop = None
+        self._stop_link()
         self._dismiss_tos_dialog()
         dex_bridge.unload()
         self.store.clear_memory()
