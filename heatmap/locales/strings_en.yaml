@@ -8,6 +8,8 @@ tos_text: |-
 
   The bot stores your account links and appearance preferences. Any bot user can retrieve them using your Telegram ID. Linking takes place in your browser; access tokens are not stored or sent to the bot or plugin.
 
+  To operate and protect the service, the bot may log the request type, result, and duration, linking entries with a temporary numeric alias.
+
   You can unlink services in settings. To delete your record entirely, reset appearance preferences and unlink both services. Data already loaded may remain cached.
 
   The plugin is not affiliated with Telegram, GitHub, or WakaTime. Errors and data loss are possible.
