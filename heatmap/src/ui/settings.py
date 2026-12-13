@@ -5,7 +5,6 @@ from ui.settings import Divider, Header, Selector
 
 from ..methods import t
 from ..utils.dex_utils import CARD_ORDERS, PALETTES, VIEW_MODES, WAKA_DISPLAY_MODES
-from ..utils.github import clean_display_name
 from .settings_icons import Text
 
 
@@ -67,7 +66,6 @@ def _link_rows(plugin: Any, provider: str) -> list[Any]:
 def _service_section(
     title: str,
     link_rows: list[Any],
-    bound_display: str,
     is_bound: bool,
     on_unlink: Any,
     unlink_alias: str,
@@ -75,7 +73,7 @@ def _service_section(
 ) -> list[Any]:
     rows: list[Any] = [Header(text=title)]
     if is_bound:
-        rows.append(Text(text=bound_display or t("status_linked"), icon="msg_text_check"))
+        rows.append(Text(text=t("status_linked"), icon="msg_text_check"))
         rows.append(Text(text=t("unlink_action"), icon="msg_delete", link_alias=unlink_alias, red=True, on_click=on_unlink))
     else:
         rows.extend(link_rows)
@@ -87,29 +85,22 @@ def _service_section(
 
 
 def get_bindings_settings(plugin: Any) -> list[Any]:
-    bound = str(plugin.get_setting(Keys.bound_login, "") or "").strip().lstrip("@")
+    bound = bool(str(plugin.get_setting(Keys.bound_login, "") or "").strip().lstrip("@"))
     waka_bound = str(plugin.get_setting(Keys.waka_bound, "") or "").strip()
-    waka_info: dict[str, Any] = {}
-    waka_display = ""
-    if waka_bound:
-        store = getattr(plugin, "store", None)
-        if store is not None:
-            try:
-                waka_info = store.waka_data(waka_bound) or {}
-                waka_username = clean_display_name(waka_info.get("username")).lstrip("@")
-                waka_name = clean_display_name(waka_info.get("display_name"))
-                waka_display = waka_username or waka_name
-            except Exception:
-                waka_display = ""
-    waka_ok = bool(waka_info.get("profile_ok"))
+    waka_ok = False
+    store = getattr(plugin, "store", None)
+    if waka_bound and store is not None:
+        try:
+            waka_ok = bool((store.waka_data(waka_bound) or {}).get("profile_ok"))
+        except Exception:
+            waka_ok = False
 
     rows: list[Any] = []
     rows.extend(
         _service_section(
             title=t("section_github"),
             link_rows=_link_rows(plugin, "github") if not bound else [],
-            bound_display=bound,
-            is_bound=bool(bound),
+            is_bound=bound,
             on_unlink=getattr(plugin, "unlink_github", None),
             unlink_alias=Keys.unlink_github,
         )
@@ -123,7 +114,6 @@ def get_bindings_settings(plugin: Any) -> list[Any]:
         _service_section(
             title=t("section_wakatime"),
             link_rows=_link_rows(plugin, "wakatime") if not waka_bound else [],
-            bound_display=waka_display,
             is_bound=bool(waka_bound),
             on_unlink=getattr(plugin, "unlink_wakatime", None),
             unlink_alias=Keys.unlink_wakatime,

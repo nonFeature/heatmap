@@ -32,7 +32,7 @@ cache_cleared: "Кеш очищен"
 # привязка акков + вака
 section_github: "GitHub"
 section_wakatime: "WakaTime"
-status_linked: "привязан"
+status_linked: "привязано"
 link_action: "Привязать"
 link_reopen: "Открыть ссылку ещё раз"
 link_cancel: "Отменить привязку"
