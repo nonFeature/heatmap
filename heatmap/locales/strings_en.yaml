@@ -24,12 +24,10 @@ source_bot: "Bot"
 source_worker: "OAuth Worker"
 settings_bindings: "Accounts & bindings"
 settings_appearance: "Appearance"
-link_check: "Check binding"
-link_check_none: "No bindings to check"
 refresh_action: "Refresh data"
 refresh_started: "Refreshing…"
 clear_cache: "Clear cache"
-cache_cleared: "Cache cleared: {0}"
+cache_cleared: "Cache cleared"
 
 # account bindings + waka
 section_github: "GitHub"

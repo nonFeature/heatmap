@@ -1275,91 +1275,6 @@ class GitHubHeatmapPlugin(BasePlugin):
 
         self._set_pending_link(PendingLink(provider, reopen if url else None, cancel), url)
 
-    def check_bindings(self, *_args: Any, **_kwargs: Any) -> None:
-        context = self._binding_context()
-        threading.Thread(target=self._check_bindings_worker, args=(context,), daemon=True).start()
-
-    def _check_bindings_worker(self, context: tuple[int, int, int] | None = None) -> None:
-        context = self._binding_context() if context is None else context
-        if not self._binding_context_ok(context):
-            return
-        if not bool(self.get_setting(Keys.tos_accepted, self.config.tos_accepted)):
-            self._toast(t("link_err_tos"), error=True)
-            return
-        try:
-            answer = self._ask_for_account(f"u - {_nonce()}", context[1])
-        except Exception as exc:
-            if self._binding_context_ok(context):
-                log_event(self, "check", f"failed {type(exc).__name__}")
-                run_on_ui_thread(lambda: self._apply_bindings_check(context, "err network"))
-            return
-        if not self._binding_context_ok(context):
-            return
-        run_on_ui_thread(lambda: self._apply_bindings_check(context, answer))
-
-    def _apply_bindings_check(self, context: tuple[int, int, int], answer: str) -> None:
-        if not self._binding_context_ok(context):
-            return
-        my_id = context[2]
-        kind, value, _ = parse_answer(answer)
-        if kind == "pending":
-            self._toast(t("link_pending"), error=False)
-            return
-        bound = bool(str(self.get_setting(Keys.bound_login, "") or "").strip())
-        waka_bound = bool(str(self.get_setting(Keys.waka_bound, "") or "").strip())
-        messages: list[str] = []
-        has_error = False
-        info = parse_info(answer) if kind == "info" else None
-        if bound or (info is not None and clean_login(info[0])):
-            text, err = self._apply_gh_check(my_id, kind, value, answer)
-            messages.append(text)
-            has_error = has_error or err
-        if waka_bound or (info is not None and clean_waka_id(info[1])):
-            text, err = self._apply_wk_check(my_id, kind, value, answer)
-            messages.append(text)
-            has_error = has_error or err
-        if not messages:
-            messages.append(t("link_check_none") if kind in ("none", "info") else self._link_error(kind, value))
-            has_error = True
-        self._toast(" · ".join(messages), error=has_error)
-
-    def _apply_gh_check(self, my_id: int, kind: str, value: str, answer: str) -> tuple[str, bool]:
-        if kind == "info":
-            info = parse_info(answer)
-            login = clean_login(info[0]) if info is not None else ""
-            if login:
-                self.lookup.clear()
-                self.refresh_config()
-                self._set_bound(login)
-                self.store.remember_binding(my_id, gh=login)
-                run_on_ui_thread(self._rerender)
-                return t("link_ok", login), False
-        reason = value if kind == "err" else "none"
-        if reason in ("none", "expired", "mismatch", "deleted"):
-            self._set_bound("")
-        return self._link_error("err", reason), True
-
-    def _apply_wk_check(self, my_id: int, kind: str, value: str, answer: str) -> tuple[str, bool]:
-        if kind == "info":
-            info = parse_info(answer)
-            waka_id = clean_waka_id(info[1]) if info is not None else ""
-            if waka_id:
-                self.waka_lookup.clear()
-                self._set_waka_bound(waka_id)
-                self.refresh_config()
-                self.waka_lookup.put(my_id, waka_id)
-                self.store.remember_binding(my_id, wk=waka_id)
-                run_on_ui_thread(self._rerender)
-                return t("waka_linked"), False
-        if kind in ("none", "info") or (kind == "err" and value == "none"):
-            self.waka_lookup.clear()
-            self._set_waka_bound("")
-            self.refresh_config()
-            run_on_ui_thread(lambda did=my_id: dex_bridge.clear_wakatime(did))
-            run_on_ui_thread(self._rerender)
-            return t("waka_none"), True
-        return self._waka_error(kind, value), True
-
     def unlink_github(self, *_args: Any, **_kwargs: Any) -> None:
         context = self._binding_context()
         threading.Thread(target=self._unlink_worker, args=(context,), daemon=True).start()
@@ -2361,10 +2276,9 @@ class GitHubHeatmapPlugin(BasePlugin):
 
     def clear_cache(self, *_args: Any, **_kwargs: Any) -> None:
         try:
-            removed = self.store.clear()
+            self.store.clear()
         except Exception as exc:
             log_event(self, "cache", f"store clear failed {exc!r}")
-            removed = 0
         try:
             self.lookup.clear()
             self.waka_lookup.clear()
@@ -2382,7 +2296,7 @@ class GitHubHeatmapPlugin(BasePlugin):
                 self.waka_pending.clear()
         except Exception as exc:
             log_event(self, "cache", f"pending clear failed {exc!r}")
-        self._toast(t("cache_cleared", removed), error=False)
+        self._toast(t("cache_cleared"), error=False)
 
         def refresh() -> None:
             with self._state_lock:

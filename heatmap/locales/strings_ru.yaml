@@ -24,12 +24,10 @@ source_bot: "Бот"
 source_worker: "OAuth Worker"
 settings_bindings: "Аккаунты и привязки"
 settings_appearance: "Оформление"
-link_check: "Проверить привязку"
-link_check_none: "Нет привязок для проверки"
 refresh_action: "Обновить данные"
 refresh_started: "Обновляю…"
 clear_cache: "Сбросить кеш"
-cache_cleared: "Кеш очищен: {0}"
+cache_cleared: "Кеш очищен"
 
 # привязка акков + вака
 section_github: "GitHub"

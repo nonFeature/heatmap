@@ -28,7 +28,6 @@ class Keys:
     source_plugin = "heatmap_source_plugin"
     source_bot = "heatmap_source_bot"
     source_worker = "heatmap_source_worker"
-    action_check = "heatmap_check"
     action_tos = "heatmap_tos"
     action_cache = "heatmap_cache"
     action_reset = "heatmap_reset"
@@ -267,9 +266,7 @@ def get_sources_settings(plugin: Any) -> list[Any]:
 
 
 def get_settings_list(plugin: Any) -> list[Any]:
-    bound = bool(str(plugin.get_setting(Keys.bound_login, "") or "").strip())
-    waka_bound = bool(str(plugin.get_setting(Keys.waka_bound, "") or "").strip())
-    rows: list[Any] = [
+    return [
         Header(text=t("settings_header")),
         Text(
             text=t("settings_bindings"),
@@ -284,28 +281,14 @@ def get_settings_list(plugin: Any) -> list[Any]:
             create_sub_fragment=lambda: get_appearance_settings(plugin),
         ),
         Divider(),
+        Text(text=t("clear_cache"), icon="msg_delete", link_alias=Keys.action_cache, on_click=plugin.clear_cache, red=True),
         Header(text=t("other_header")),
+        Text(text=t("tos_open"), icon="msg_log", link_alias=Keys.action_tos, on_click=plugin.open_tos),
+        Divider(),
+        Text(
+            text=t("settings_sources"),
+            icon="asset:svg/gh.svg",
+            link_alias=Keys.page_sources,
+            create_sub_fragment=lambda: get_sources_settings(plugin),
+        ),
     ]
-    if bound or waka_bound:
-        rows.append(
-            Text(
-                text=t("link_check"),
-                icon="msg_text_check",
-                link_alias=Keys.action_check,
-                accent=True,
-                on_click=plugin.check_bindings,
-            )
-        )
-    rows.extend(
-        [
-            Text(
-                text=t("settings_sources"),
-                icon="asset:svg/gh.svg",
-                link_alias=Keys.page_sources,
-                create_sub_fragment=lambda: get_sources_settings(plugin),
-            ),
-            Text(text=t("tos_open"), icon="msg_log", link_alias=Keys.action_tos, on_click=plugin.open_tos),
-            Text(text=t("clear_cache"), icon="msg_delete", link_alias=Keys.action_cache, on_click=plugin.clear_cache, red=True),
-        ]
-    )
-    return rows
