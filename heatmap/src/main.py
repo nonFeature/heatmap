@@ -15,7 +15,7 @@ from ui.bulletin import BulletinHelper
 from .features.account_switch import register_account_switch
 from .features.profile_heatmap import register_profile_heatmap
 from .methods import get_system_language, t
-from .ui.settings import Keys, get_settings_list, palette_modes
+from .ui.settings import Keys, PendingLink, get_settings_list, palette_modes
 from .ui.settings_header import register_settings_header
 from .ui.tos import show_tos
 from .utils.dex_utils import (
@@ -131,7 +131,8 @@ class HeatmapConfig:
 
 
 class GitHubHeatmapPlugin(BasePlugin):
-    pending_link: tuple[str, Callable[..., None] | None] | None = None
+    pending_link: PendingLink | None = None
+    _link_url: bytearray | None = None
 
     def __init__(self) -> None:
         super().__init__()
@@ -1225,7 +1226,12 @@ class GitHubHeatmapPlugin(BasePlugin):
         context = self._binding_context()
         threading.Thread(target=self._link_worker, args=(stop, provider, context), daemon=True).start()
 
-    def _set_pending_link(self, pending: tuple[str, Callable[..., None] | None] | None) -> None:
+    def _set_pending_link(self, pending: PendingLink | None, url: bytearray | None = None) -> None:
+        # Queued browser actions may still reference this buffer after the rows disappear.
+        if self._link_url is not None and self._link_url is not url:
+            self._link_url[:] = bytes(len(self._link_url))
+            self._link_url.clear()
+        self._link_url = url
         if self.pending_link == pending:
             return
         self.pending_link = pending
@@ -1244,9 +1250,18 @@ class GitHubHeatmapPlugin(BasePlugin):
             self._link_stop = None
         self._set_pending_link(None)
 
-    def _show_link_cancel(self, stop: threading.Event, provider: str, context: tuple[int, int, int]) -> None:
+    def _show_link_actions(self, stop: threading.Event, provider: str, context: tuple[int, int, int], url: bytearray | None = None) -> None:
         if not self._link_context_ok(stop, context):
             return
+
+        deadline = getattr(self, "_link_started", time.time()) + LINK_POLL_TIMEOUT
+
+        def can_reopen() -> bool:
+            return self._link_context_ok(stop, context) and time.time() < deadline
+
+        def reopen(*_args: Any, **_kwargs: Any) -> None:
+            if can_reopen() and self._link_url:
+                self._open_url(self._link_url, guard=can_reopen)
 
         def cancel(*_args: Any, **_kwargs: Any) -> None:
             if not self._link_context_ok(stop, context):
@@ -1255,10 +1270,10 @@ class GitHubHeatmapPlugin(BasePlugin):
             cancel_stop = threading.Event()
             self._link_stop = cancel_stop
             stop.set()
-            self._set_pending_link((provider, None))
+            self._set_pending_link(PendingLink(provider))
             threading.Thread(target=self._link_worker, args=(cancel_stop, provider, context, True), daemon=True).start()
 
-        self._set_pending_link((provider, cancel))
+        self._set_pending_link(PendingLink(provider, reopen if url else None, cancel), url)
 
     def check_bindings(self, *_args: Any, **_kwargs: Any) -> None:
         context = self._binding_context()
@@ -1430,8 +1445,10 @@ class GitHubHeatmapPlugin(BasePlugin):
             if answer != f"auth {value}" or not self._authorization_url_ok(provider, value):
                 self._link_finish(stop, context, self._provider_error(provider, "err", "invalid_response"), error=True)
                 return
-            run_on_ui_thread(lambda: self._show_link_cancel(stop, provider, context))
-            self._open_url(value, guard=lambda: self._link_context_ok(stop, context))
+            url = bytearray(value, "utf-8")
+            del answer, value
+            run_on_ui_thread(lambda: self._show_link_actions(stop, provider, context, url))
+            self._open_url(url, guard=lambda: self._link_context_ok(stop, context))
         else:
             self._link_finish(stop, context, self._provider_error(provider, kind, value), error=True)
             return
@@ -1458,7 +1475,7 @@ class GitHubHeatmapPlugin(BasePlugin):
 
         def retry() -> None:
             if self._link_context_ok(stop, context):
-                self._show_link_cancel(stop, provider, context)
+                self._show_link_actions(stop, provider, context)
                 self._toast(t("link_cancel_failed"), error=True)
 
         run_on_ui_thread(retry)
@@ -1658,28 +1675,29 @@ class GitHubHeatmapPlugin(BasePlugin):
 
         run_on_ui_thread(go)
 
-    def _open_url(self, url: str, *, guard: Callable[[], bool] | None = None) -> None:
+    def _open_url(self, url: str | bytearray, *, guard: Callable[[], bool] | None = None) -> None:
         def go() -> None:
-            if guard is not None and not guard():
+            if not url or (guard is not None and not guard()):
                 return
+            target = url.decode("utf-8") if isinstance(url, bytearray) else url
             try:
                 intent_class = find_class("android.content.Intent")
                 uri_class = find_class("android.net.Uri")
                 context = self._ui_context()
                 if intent_class is not None and uri_class is not None and context is not None:
                     intent = intent_class(intent_class.ACTION_VIEW)
-                    intent.setData(uri_class.parse(url))
+                    intent.setData(uri_class.parse(target))
                     intent.setFlags(0x10000000)
                     context.startActivity(intent)
                     return
             except Exception as exc:
-                log_once(self, "open-intent", str(exc))
+                log_once(self, "open-intent", type(exc).__name__)
             try:
                 context = self._ui_context()
                 if context is not None:
-                    Browser.openUrl(context, url)
+                    Browser.openUrl(context, target)
             except Exception as exc:
-                log_once(self, "open-url", str(exc))
+                log_once(self, "open-url", type(exc).__name__)
 
         run_on_ui_thread(go)
 

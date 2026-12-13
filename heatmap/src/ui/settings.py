@@ -1,4 +1,5 @@
-from typing import Any
+from collections.abc import Callable
+from typing import Any, NamedTuple
 
 from ui.settings import Divider, Header, Selector
 
@@ -32,25 +33,41 @@ class Keys:
     action_cache = "heatmap_cache"
     action_reset = "heatmap_reset"
     link_github = "heatmap_link_github"
+    reopen_github = "heatmap_reopen_github"
     cancel_github = "heatmap_cancel_github"
     unlink_github = "heatmap_unlink_github"
     link_wakatime = "heatmap_link_wakatime"
+    reopen_wakatime = "heatmap_reopen_wakatime"
     cancel_wakatime = "heatmap_cancel_wakatime"
     unlink_wakatime = "heatmap_unlink_wakatime"
 
 
-def _link_row(plugin: Any, provider: str, on_link: Any, link_alias: str, cancel_alias: str) -> Any:
+class PendingLink(NamedTuple):
+    provider: str
+    reopen: Callable[..., None] | None = None
+    cancel: Callable[..., None] | None = None
+
+
+def _link_rows(plugin: Any, provider: str) -> list[Any]:
     pending = getattr(plugin, "pending_link", None)
-    if pending and pending[0] == provider:
-        if pending[1] is None:
-            return Text(text=t("link_cancelling"), icon="msg_cancel")
-        return Text(text=t("link_cancel"), icon="msg_cancel", link_alias=cancel_alias, red=True, on_click=pending[1])
-    return Text(text=t("link_action"), icon="msg_link2", link_alias=link_alias, accent=True, on_click=on_link)
+    github = provider == "github"
+    if pending and pending.provider == provider:
+        if pending.cancel is None:
+            return [Text(text=t("link_cancelling"), icon="msg_cancel")]
+        cancel_alias = Keys.cancel_github if github else Keys.cancel_wakatime
+        rows = []
+        if pending.reopen is not None:
+            reopen_alias = Keys.reopen_github if github else Keys.reopen_wakatime
+            rows.append(Text(text=t("link_reopen"), icon="msg_link2", link_alias=reopen_alias, accent=True, on_click=pending.reopen))
+        rows.append(Text(text=t("link_cancel"), icon="msg_cancel", link_alias=cancel_alias, red=True, on_click=pending.cancel))
+        return rows
+    link_alias, on_link = (Keys.link_github, plugin.link_github) if github else (Keys.link_wakatime, plugin.link_wakatime)
+    return [Text(text=t("link_action"), icon="msg_link2", link_alias=link_alias, accent=True, on_click=on_link)]
 
 
 def _service_section(
     title: str,
-    link_row: Any,
+    link_rows: list[Any],
     bound_display: str,
     is_bound: bool,
     on_unlink: Any,
@@ -62,7 +79,7 @@ def _service_section(
         rows.append(Text(text=bound_display or t("status_linked"), icon="msg_text_check"))
         rows.append(Text(text=t("unlink_action"), icon="msg_delete", link_alias=unlink_alias, red=True, on_click=on_unlink))
     else:
-        rows.append(link_row)
+        rows.extend(link_rows)
     for hint in hints:
         rows.append(Divider(text=hint))
     if not hints:
@@ -91,7 +108,7 @@ def get_bindings_settings(plugin: Any) -> list[Any]:
     rows.extend(
         _service_section(
             title=t("section_github"),
-            link_row=_link_row(plugin, "github", plugin.link_github, Keys.link_github, Keys.cancel_github),
+            link_rows=_link_rows(plugin, "github") if not bound else [],
             bound_display=bound,
             is_bound=bool(bound),
             on_unlink=getattr(plugin, "unlink_github", None),
@@ -99,16 +116,14 @@ def get_bindings_settings(plugin: Any) -> list[Any]:
         )
     )
     waka_hints: list[str] = []
-    waka_link_row: Any = None
     if not waka_bound:
-        waka_link_row = _link_row(plugin, "wakatime", plugin.link_wakatime, Keys.link_wakatime, Keys.cancel_wakatime)
         waka_hints = [t("waka_link_hint"), t("waka_public_hint")]
     elif not waka_ok:
         waka_hints = [t("waka_public_hint")]
     rows.extend(
         _service_section(
             title=t("section_wakatime"),
-            link_row=waka_link_row,
+            link_rows=_link_rows(plugin, "wakatime") if not waka_bound else [],
             bound_display=waka_display,
             is_bound=bool(waka_bound),
             on_unlink=getattr(plugin, "unlink_wakatime", None),
