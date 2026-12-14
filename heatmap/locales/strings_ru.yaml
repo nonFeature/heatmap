@@ -44,7 +44,7 @@ link_cancel_failed: "Не удалось отменить привязку. По
 unlink_action: "Отвязать"
 cancel: "Отмена"
 waka_link_hint: "Откроется WakaTime: подтверди доступ в браузере. Токен не передаётся боту или плагину."
-waka_public_hint: "Чтобы карточка показывалась, включи публичный профиль и «Share coding activity» на https://wakatime.com/settings/profile."
+waka_public_hint: "Чтобы карточка показывалась, включи публичный профиль и «Share coding activity» на https://wakatime.com/settings/profile"
 waka_linked: "WakaTime привязан"
 waka_unlinked: "WakaTime отвязан"
 waka_none: "WakaTime не привязан"
